@@ -1,0 +1,3603 @@
+name: Soft editor - Photo Editor (build)
+
+# Run this manually: Actions -> "Soft editor - Photo Editor (build)" -> Run workflow.
+# It creates the whole Android project in the repo, builds a debug APK,
+# uploads the APK as an artifact, and commits the project files.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Create project files
+        shell: bash
+        run: |
+          set -e
+          cat > ".gitignore" <<'SOFT_EOF_7F3A'
+          .gradle/
+          build/
+          local.properties
+          *.apk
+          *.aab
+          .idea/
+          SOFT_EOF_7F3A
+          mkdir -p "app"
+          cat > "app/build.gradle.kts" <<'SOFT_EOF_7F3A'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+              id("org.jetbrains.kotlin.plugin.compose")
+          }
+
+          android {
+              namespace = "com.softeditor.app"
+              compileSdk = 35
+
+              defaultConfig {
+                  applicationId = "com.softeditor.app"
+                  minSdk = 26
+                  targetSdk = 35
+                  versionCode = 1
+                  versionName = "1.0.0"
+              }
+
+              buildTypes {
+                  release {
+                      isMinifyEnabled = false
+                  }
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+              buildFeatures {
+                  compose = true
+              }
+              packaging {
+                  resources {
+                      excludes += "/META-INF/{AL2.0,LGPL2.1}"
+                  }
+              }
+          }
+
+          dependencies {
+              implementation(platform("androidx.compose:compose-bom:2024.09.03"))
+              implementation("androidx.compose.ui:ui")
+              implementation("androidx.compose.ui:ui-graphics")
+              implementation("androidx.compose.foundation:foundation")
+              implementation("androidx.compose.material:material-icons-extended")
+              implementation("androidx.activity:activity-compose:1.9.2")
+              implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.6")
+              implementation("androidx.core:core-ktx:1.13.1")
+              implementation("androidx.exifinterface:exifinterface:1.3.7")
+          }
+          SOFT_EOF_7F3A
+          mkdir -p "app"
+          cat > "app/proguard-rules.pro" <<'SOFT_EOF_7F3A'
+
+          SOFT_EOF_7F3A
+          mkdir -p "app/src/main"
+          cat > "app/src/main/AndroidManifest.xml" <<'SOFT_EOF_7F3A'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission
+                  android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+                  android:maxSdkVersion="28" />
+
+              <application
+                  android:allowBackup="true"
+                  android:icon="@mipmap/ic_launcher"
+                  android:roundIcon="@mipmap/ic_launcher_round"
+                  android:label="@string/app_name"
+                  android:largeHeap="true"
+                  android:supportsRtl="true"
+                  android:theme="@style/Theme.SoftEditor">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:windowSoftInputMode="adjustResize">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+
+                  <provider
+                      android:name="androidx.core.content.FileProvider"
+                      android:authorities="${applicationId}.fileprovider"
+                      android:exported="false"
+                      android:grantUriPermissions="true">
+                      <meta-data
+                          android:name="android.support.FILE_PROVIDER_PATHS"
+                          android:resource="@xml/file_paths" />
+                  </provider>
+              </application>
+          </manifest>
+          SOFT_EOF_7F3A
+          mkdir -p "app/src/main/java/com/softeditor/app"
+          cat > "app/src/main/java/com/softeditor/app/Components.kt" <<'SOFT_EOF_7F3A'
+          package com.softeditor.app
+
+          import android.os.Build
+          import android.view.HapticFeedbackConstants
+          import android.view.View
+          import androidx.compose.animation.core.Spring
+          import androidx.compose.animation.core.animateDpAsState
+          import androidx.compose.animation.core.animateFloatAsState
+          import androidx.compose.animation.core.spring
+          import androidx.compose.animation.core.tween
+          import androidx.compose.foundation.Canvas
+          import androidx.compose.foundation.Image
+          import androidx.compose.foundation.background
+          import androidx.compose.foundation.border
+          import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+          import androidx.compose.foundation.gestures.detectTapGestures
+          import androidx.compose.foundation.layout.Arrangement
+          import androidx.compose.foundation.layout.Box
+          import androidx.compose.foundation.layout.BoxWithConstraints
+          import androidx.compose.foundation.layout.Column
+          import androidx.compose.foundation.layout.Row
+          import androidx.compose.foundation.layout.Spacer
+          import androidx.compose.foundation.layout.fillMaxHeight
+          import androidx.compose.foundation.layout.fillMaxSize
+          import androidx.compose.foundation.layout.fillMaxWidth
+          import androidx.compose.foundation.layout.height
+          import androidx.compose.foundation.layout.offset
+          import androidx.compose.foundation.layout.padding
+          import androidx.compose.foundation.layout.size
+          import androidx.compose.foundation.layout.width
+          import androidx.compose.foundation.shape.CircleShape
+          import androidx.compose.foundation.shape.RoundedCornerShape
+          import androidx.compose.foundation.text.BasicText
+          import androidx.compose.runtime.Composable
+          import androidx.compose.runtime.State
+          import androidx.compose.runtime.getValue
+          import androidx.compose.runtime.mutableIntStateOf
+          import androidx.compose.runtime.mutableStateOf
+          import androidx.compose.runtime.remember
+          import androidx.compose.runtime.rememberUpdatedState
+          import androidx.compose.runtime.setValue
+          import androidx.compose.ui.Alignment
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.composed
+          import androidx.compose.ui.draw.clip
+          import androidx.compose.ui.draw.drawBehind
+          import androidx.compose.ui.draw.drawWithContent
+          import androidx.compose.ui.draw.shadow
+          import androidx.compose.ui.geometry.CornerRadius
+          import androidx.compose.ui.geometry.Offset
+          import androidx.compose.ui.geometry.Size
+          import androidx.compose.ui.graphics.Brush
+          import androidx.compose.ui.graphics.Color
+          import androidx.compose.ui.graphics.ColorFilter
+          import androidx.compose.ui.graphics.Path
+          import androidx.compose.ui.graphics.Shape
+          import androidx.compose.ui.graphics.StrokeCap
+          import androidx.compose.ui.graphics.drawscope.Stroke
+          import androidx.compose.ui.graphics.drawscope.clipPath
+          import androidx.compose.ui.graphics.graphicsLayer
+          import androidx.compose.ui.graphics.vector.ImageVector
+          import androidx.compose.ui.input.pointer.pointerInput
+          import androidx.compose.ui.layout.onSizeChanged
+          import androidx.compose.ui.platform.LocalDensity
+          import androidx.compose.ui.platform.LocalView
+          import androidx.compose.ui.semantics.ProgressBarRangeInfo
+          import androidx.compose.ui.semantics.Role
+          import androidx.compose.ui.semantics.contentDescription
+          import androidx.compose.ui.semantics.onClick
+          import androidx.compose.ui.semantics.progressBarRangeInfo
+          import androidx.compose.ui.semantics.role
+          import androidx.compose.ui.semantics.selected
+          import androidx.compose.ui.semantics.semantics
+          import androidx.compose.ui.semantics.setProgress
+          import androidx.compose.ui.text.TextStyle
+          import androidx.compose.ui.text.drawText
+          import androidx.compose.ui.text.rememberTextMeasurer
+          import androidx.compose.ui.text.style.TextAlign
+          import androidx.compose.ui.text.style.TextOverflow
+          import androidx.compose.ui.unit.Dp
+          import androidx.compose.ui.unit.dp
+          import kotlin.math.abs
+          import kotlin.math.ceil
+          import kotlin.math.floor
+          import kotlin.math.roundToInt
+
+          // ============================================================
+          // Haptics (Apple HIG: Playing haptics — selection / impact style feedback)
+          // ============================================================
+
+          fun View.tick(enabled: Boolean) {
+              if (enabled) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+          }
+
+          fun View.confirmTick(enabled: Boolean) {
+              if (!enabled) return
+              val c = if (Build.VERSION.SDK_INT >= 30) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.LONG_PRESS
+              performHapticFeedback(c)
+          }
+
+          // ============================================================
+          // Press feedback + accessibility
+          // ============================================================
+
+          fun Modifier.tappable(
+              label: String? = null,
+              role: Role = Role.Button,
+              enabled: Boolean = true,
+              action: () -> Unit
+          ): Modifier = composed {
+              var pressed by remember { mutableStateOf(false) }
+              val a by animateFloatAsState(if (pressed) 0.55f else 1f, tween(90), label = "pressAlpha")
+              val sc by animateFloatAsState(
+                  if (pressed) 0.94f else 1f,
+                  spring(dampingRatio = 0.6f, stiffness = Spring.StiffnessMedium),
+                  label = "pressScale"
+              )
+              val current by rememberUpdatedState(action)
+              this
+                  .graphicsLayer {
+                      alpha = a
+                      scaleX = sc
+                      scaleY = sc
+                  }
+                  .semantics(mergeDescendants = true) {
+                      this.role = role
+                      if (label != null) contentDescription = label
+                      if (enabled) {
+                          onClick {
+                              current()
+                              true
+                          }
+                      }
+                  }
+                  .pointerInput(enabled) {
+                      if (enabled) {
+                          detectTapGestures(
+                              onPress = {
+                                  pressed = true
+                                  tryAwaitRelease()
+                                  pressed = false
+                              },
+                              onTap = { current() }
+                          )
+                      }
+                  }
+          }
+
+          @Composable
+          fun Txt(
+              text: String,
+              style: TextStyle,
+              color: Color,
+              modifier: Modifier = Modifier,
+              maxLines: Int = Int.MAX_VALUE,
+              align: TextAlign = TextAlign.Unspecified
+          ) {
+              BasicText(
+                  text = text,
+                  modifier = modifier,
+                  style = style.copy(color = color, textAlign = align),
+                  overflow = TextOverflow.Ellipsis,
+                  maxLines = maxLines
+              )
+          }
+
+          // ============================================================
+          // Liquid-Glass-style surface for the functional layer (bars, dock, tray).
+          // Translucent fill + top sheen + rim light that shifts with device tilt.
+          // ============================================================
+
+          fun Modifier.glass(shape: Shape, tilt: State<Offset>? = null, strong: Boolean = false): Modifier = composed {
+              val p = LocalPalette.current
+              val fill = if (strong) p.glassFill.copy(alpha = (p.glassFill.alpha + 0.10f).coerceAtMost(0.95f)) else p.glassFill
+              this
+                  .shadow(
+                      elevation = if (p.dark) 14.dp else 8.dp,
+                      shape = shape,
+                      clip = false,
+                      ambientColor = Color.Black.copy(alpha = 0.35f),
+                      spotColor = Color.Black.copy(alpha = 0.35f)
+                  )
+                  .clip(shape)
+                  .background(fill)
+                  .drawBehind {
+                      drawRect(
+                          Brush.verticalGradient(
+                              listOf(Color.White.copy(alpha = if (p.dark) 0.15f else 0.55f), Color.Transparent),
+                              startY = 0f,
+                              endY = size.height * 0.6f
+                          )
+                      )
+                  }
+                  .drawWithContent {
+                      drawContent()
+                      val t = tilt?.value ?: Offset.Zero
+                      val outline = shape.createOutline(size, layoutDirection, this)
+                      val colors = if (p.dark) {
+                          listOf(
+                              Color.White.copy(alpha = 0.70f), Color.White.copy(alpha = 0.10f),
+                              Color.White.copy(alpha = 0.04f), Color.White.copy(alpha = 0.40f)
+                          )
+                      } else {
+                          listOf(
+                              Color.White.copy(alpha = 0.95f), Color.Black.copy(alpha = 0.06f),
+                              Color.Black.copy(alpha = 0.04f), Color.White.copy(alpha = 0.85f)
+                          )
+                      }
+                      val brush = Brush.linearGradient(
+                          colors = colors,
+                          start = Offset(size.width * (0.25f * t.x), size.height * (0.25f * t.y)),
+                          end = Offset(size.width * (1f + 0.25f * t.x), size.height * (1f + 0.25f * t.y))
+                      )
+                      drawOutline(outline, brush, style = Stroke(1.dp.toPx()))
+                  }
+          }
+
+          @Composable
+          fun GlassIconBtn(
+              icon: ImageVector,
+              label: String,
+              modifier: Modifier = Modifier,
+              tint: Color? = null,
+              enabled: Boolean = true,
+              action: () -> Unit
+          ) {
+              val p = LocalPalette.current
+              Box(
+                  modifier
+                      .size(44.dp)
+                      .graphicsLayer { alpha = if (enabled) 1f else 0.35f }
+                      .tappable(label, enabled = enabled, action = action),
+                  contentAlignment = Alignment.Center
+              ) {
+                  Image(icon, null, Modifier.size(22.dp), colorFilter = ColorFilter.tint(tint ?: p.label))
+              }
+          }
+
+          // Standalone glass circle button.
+          @Composable
+          fun GlassCircle(
+              icon: ImageVector,
+              label: String,
+              tilt: State<Offset>?,
+              modifier: Modifier = Modifier,
+              tint: Color? = null,
+              action: () -> Unit
+          ) {
+              Box(modifier.glass(CircleShape, tilt)) {
+                  GlassIconBtn(icon, label, tint = tint, action = action)
+              }
+          }
+
+          // ============================================================
+          // Buttons, chips, swatches
+          // ============================================================
+
+          @Composable
+          fun IconBtn(
+              icon: ImageVector,
+              label: String,
+              modifier: Modifier = Modifier,
+              tint: Color? = null,
+              action: () -> Unit
+          ) {
+              val p = LocalPalette.current
+              Box(
+                  modifier.size(44.dp).tappable(label, action = action),
+                  contentAlignment = Alignment.Center
+              ) {
+                  Image(icon, null, Modifier.size(24.dp), colorFilter = ColorFilter.tint(tint ?: p.accent))
+              }
+          }
+
+          @Composable
+          fun PrimaryPill(label: String, modifier: Modifier = Modifier, action: () -> Unit) {
+              val p = LocalPalette.current
+              Box(
+                  modifier.height(44.dp).tappable(label, action = action),
+                  contentAlignment = Alignment.Center
+              ) {
+                  Box(
+                      Modifier
+                          .height(40.dp)
+                          .clip(RoundedCornerShape(20.dp))
+                          .background(p.accentFill)
+                          .padding(horizontal = 20.dp),
+                      contentAlignment = Alignment.Center
+                  ) {
+                      Txt(label, T.headline, p.onAccentFill, maxLines = 1)
+                  }
+              }
+          }
+
+          @Composable
+          fun SaveCircle(label: String, icon: ImageVector, modifier: Modifier = Modifier, action: () -> Unit) {
+              val p = LocalPalette.current
+              Box(
+                  modifier
+                      .size(44.dp)
+                      .shadow(10.dp, CircleShape, clip = false, ambientColor = p.accentFill, spotColor = p.accentFill)
+                      .clip(CircleShape)
+                      .background(p.accentFill)
+                      .tappable(label, action = action),
+                  contentAlignment = Alignment.Center
+              ) {
+                  Image(icon, null, Modifier.size(22.dp), colorFilter = ColorFilter.tint(p.onAccentFill))
+              }
+          }
+
+          @Composable
+          fun TextBtn(label: String, modifier: Modifier = Modifier, color: Color? = null, action: () -> Unit) {
+              val p = LocalPalette.current
+              Box(
+                  modifier.height(44.dp).tappable(label, action = action),
+                  contentAlignment = Alignment.Center
+              ) {
+                  Box(Modifier.padding(horizontal = 12.dp)) {
+                      Txt(label, T.body, color ?: p.accent, maxLines = 1)
+                  }
+              }
+          }
+
+          @Composable
+          fun Chip(label: String, selected: Boolean, action: () -> Unit) {
+              val p = LocalPalette.current
+              Box(
+                  Modifier
+                      .height(44.dp)
+                      .tappable(label, role = Role.RadioButton, action = action)
+                      .semantics { this.selected = selected },
+                  contentAlignment = Alignment.Center
+              ) {
+                  Box(
+                      Modifier
+                          .height(36.dp)
+                          .clip(RoundedCornerShape(18.dp))
+                          .background(if (selected) p.accentFill else p.fill.copy(alpha = if (p.dark) 0.7f else 0.9f))
+                          .padding(horizontal = 16.dp),
+                      contentAlignment = Alignment.Center
+                  ) {
+                      Txt(
+                          label,
+                          if (selected) T.subhead.semibold() else T.subhead,
+                          if (selected) p.onAccentFill else p.label,
+                          maxLines = 1
+                      )
+                  }
+              }
+          }
+
+          @Composable
+          fun ActionBtn(icon: ImageVector, label: String, iconRotation: Float = 0f, action: () -> Unit) {
+              val p = LocalPalette.current
+              Column(
+                  Modifier.width(76.dp).height(60.dp).tappable(label, action = action),
+                  horizontalAlignment = Alignment.CenterHorizontally,
+                  verticalArrangement = Arrangement.Center
+              ) {
+                  Image(
+                      icon, null,
+                      Modifier.size(24.dp).graphicsLayer { rotationZ = iconRotation },
+                      colorFilter = ColorFilter.tint(p.label)
+                  )
+                  Spacer(Modifier.height(4.dp))
+                  Txt(label, T.caption1, p.secondary, maxLines = 1, align = TextAlign.Center)
+              }
+          }
+
+          @Composable
+          fun ColorSwatch(color: Color, name: String, selected: Boolean, action: () -> Unit) {
+              val p = LocalPalette.current
+              Box(
+                  Modifier
+                      .size(44.dp)
+                      .tappable(name, role = Role.RadioButton, action = action)
+                      .semantics { this.selected = selected },
+                  contentAlignment = Alignment.Center
+              ) {
+                  Box(
+                      Modifier
+                          .size(38.dp)
+                          .clip(CircleShape)
+                          .then(if (selected) Modifier.border(2.dp, p.label, CircleShape) else Modifier),
+                      contentAlignment = Alignment.Center
+                  ) {
+                      Box(
+                          Modifier
+                              .size(if (selected) 28.dp else 32.dp)
+                              .clip(CircleShape)
+                              .background(color)
+                              .border(1.dp, p.separator, CircleShape)
+                      )
+                  }
+              }
+          }
+
+          // Button that behaves like a toggle: the background changes with state (HIG: Toggles).
+          @Composable
+          fun ToggleButton(icon: ImageVector, label: String, on: Boolean, action: () -> Unit) {
+              val p = LocalPalette.current
+              Box(
+                  Modifier
+                      .size(44.dp)
+                      .tappable(label, role = Role.Switch, action = action)
+                      .semantics { this.selected = on },
+                  contentAlignment = Alignment.Center
+              ) {
+                  Box(
+                      Modifier
+                          .size(38.dp)
+                          .clip(CircleShape)
+                          .background(if (on) p.accentFill else Color.Black.copy(alpha = 0.45f)),
+                      contentAlignment = Alignment.Center
+                  ) {
+                      Image(
+                          icon, null, Modifier.size(20.dp),
+                          colorFilter = ColorFilter.tint(if (on) p.onAccentFill else Color.White)
+                      )
+                  }
+              }
+          }
+
+          // ============================================================
+          // Segmented control (HIG: Segmented controls)
+          // ============================================================
+
+          @Composable
+          fun Segmented(options: List<String>, selected: Int, onSelect: (Int) -> Unit) {
+              val p = LocalPalette.current
+              val view = LocalView.current
+              val settings = LocalSettings.current
+              BoxWithConstraints(
+                  Modifier
+                      .fillMaxWidth()
+                      .height(40.dp)
+                      .clip(RoundedCornerShape(12.dp))
+                      .background(if (p.dark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.06f))
+                      .padding(3.dp)
+              ) {
+                  val segW = maxWidth / options.size
+                  val x by animateDpAsState(segW * selected, spring(dampingRatio = 0.8f, stiffness = 500f), label = "seg")
+                  Box(
+                      Modifier
+                          .offset(x = x)
+                          .width(segW)
+                          .fillMaxHeight()
+                          .shadow(2.dp, RoundedCornerShape(9.dp), clip = false)
+                          .clip(RoundedCornerShape(9.dp))
+                          .background(if (p.dark) Color(99, 99, 102) else Color.White)
+                  )
+                  Row(Modifier.fillMaxSize()) {
+                      options.forEachIndexed { i, o ->
+                          Box(
+                              Modifier
+                                  .weight(1f)
+                                  .fillMaxHeight()
+                                  .tappable(o, role = Role.RadioButton) {
+                                      view.tick(settings.haptics)
+                                      onSelect(i)
+                                  }
+                                  .semantics { this.selected = (i == selected) },
+                              contentAlignment = Alignment.Center
+                          ) {
+                              Txt(o, if (i == selected) T.subhead.semibold() else T.subhead, p.label, maxLines = 1)
+                          }
+                      }
+                  }
+              }
+          }
+
+          // ============================================================
+          // Skeuomorphic switch (used only inside list rows, per HIG: Toggles)
+          // ============================================================
+
+          @Composable
+          fun SoftSwitch(checked: Boolean, label: String, onChange: (Boolean) -> Unit) {
+              val p = LocalPalette.current
+              val view = LocalView.current
+              val settings = LocalSettings.current
+              var pressed by remember { mutableStateOf(false) }
+              val pos by animateFloatAsState(
+                  if (checked) 1f else 0f,
+                  spring(dampingRatio = 0.65f, stiffness = 450f),
+                  label = "switchPos"
+              )
+              val stretch by animateFloatAsState(if (pressed) 1f else 0f, tween(120), label = "switchStretch")
+              val current by rememberUpdatedState(checked)
+              val change by rememberUpdatedState(onChange)
+
+              Canvas(
+                  Modifier
+                      .size(width = 68.dp, height = 40.dp)
+                      .semantics {
+                          this.role = Role.Switch
+                          contentDescription = label
+                          this.selected = checked
+                          onClick {
+                              change(!current)
+                              true
+                          }
+                      }
+                      .pointerInput(Unit) {
+                          detectTapGestures(
+                              onPress = {
+                                  pressed = true
+                                  tryAwaitRelease()
+                                  pressed = false
+                              },
+                              onTap = {
+                                  view.confirmTick(settings.haptics)
+                                  change(!current)
+                              }
+                          )
+                      }
+                      .pointerInput(Unit) {
+                          detectHorizontalDragGestures { c, dx ->
+                              c.consume()
+                              if (dx > 4f && !current) {
+                                  view.confirmTick(settings.haptics)
+                                  change(true)
+                              } else if (dx < -4f && current) {
+                                  view.confirmTick(settings.haptics)
+                                  change(false)
+                              }
+                          }
+                      }
+              ) {
+                  val trackH = size.height - 4.dp.toPx()
+                  val trackTop = 2.dp.toPx()
+                  val r = trackH / 2f
+                  val trackShape = CornerRadius(r, r)
+                  val trackOff = if (p.dark) Color(58, 58, 60) else Color(190, 190, 196)
+
+                  // Outer rim light (bottom edge) for the recessed look.
+                  drawRoundRect(
+                      Color.White.copy(alpha = if (p.dark) 0.14f else 0.9f),
+                      Offset(0f, trackTop + 1.dp.toPx()),
+                      Size(size.width, trackH),
+                      trackShape
+                  )
+                  // Track
+                  drawRoundRect(
+                      if (checked) p.accentFill else trackOff,
+                      Offset(0f, trackTop),
+                      Size(size.width, trackH),
+                      trackShape
+                  )
+                  // Inner shadow
+                  drawRoundRect(
+                      Brush.verticalGradient(
+                          listOf(Color.Black.copy(alpha = 0.45f), Color.Black.copy(alpha = 0.0f), Color.White.copy(alpha = 0.12f)),
+                          startY = trackTop,
+                          endY = trackTop + trackH
+                      ),
+                      Offset(0f, trackTop),
+                      Size(size.width, trackH),
+                      trackShape
+                  )
+                  // State marks that don't rely on color alone: bar when on, ring when off.
+                  val markY = trackTop + trackH / 2f
+                  if (checked) {
+                      drawLine(
+                          p.onAccentFill.copy(alpha = 0.9f),
+                          Offset(size.width * 0.27f, markY - 6.dp.toPx()),
+                          Offset(size.width * 0.27f, markY + 6.dp.toPx()),
+                          strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round
+                      )
+                  } else {
+                      drawCircle(
+                          Color.White.copy(alpha = if (p.dark) 0.5f else 0.8f),
+                          6.dp.toPx(), Offset(size.width * 0.73f, markY),
+                          style = Stroke(2.dp.toPx())
+                      )
+                  }
+
+                  // Thumb with knurled texture
+                  val thumbD = trackH - 4.dp.toPx()
+                  val thumbW = thumbD + 6.dp.toPx() * stretch
+                  val travel = size.width - thumbW - 4.dp.toPx()
+                  val tx = 2.dp.toPx() + travel * pos
+                  val ty = trackTop + 2.dp.toPx()
+                  val rr = thumbD / 2f
+
+                  drawRoundRect(
+                      Color.Black.copy(alpha = 0.35f),
+                      Offset(tx, ty + 2.dp.toPx()),
+                      Size(thumbW, thumbD),
+                      CornerRadius(rr, rr)
+                  )
+                  drawRoundRect(
+                      Brush.verticalGradient(
+                          listOf(Color(250, 250, 250), Color(222, 222, 226)),
+                          startY = ty, endY = ty + thumbD
+                      ),
+                      Offset(tx, ty),
+                      Size(thumbW, thumbD),
+                      CornerRadius(rr, rr)
+                  )
+                  val clip = Path().apply {
+                      addRoundRect(
+                          androidx.compose.ui.geometry.RoundRect(
+                              tx + 2.dp.toPx(), ty + 2.dp.toPx(), tx + thumbW - 2.dp.toPx(), ty + thumbD - 2.dp.toPx(),
+                              CornerRadius(rr - 2.dp.toPx(), rr - 2.dp.toPx())
+                          )
+                      )
+                  }
+                  clipPath(clip) {
+                      val step = 3.dp.toPx()
+                      var xx = tx - thumbD
+                      while (xx < tx + thumbW + thumbD) {
+                          drawLine(Color.Black.copy(alpha = 0.10f), Offset(xx, ty), Offset(xx + thumbD, ty + thumbD), strokeWidth = 1f)
+                          drawLine(Color.White.copy(alpha = 0.60f), Offset(xx, ty + thumbD), Offset(xx + thumbD, ty), strokeWidth = 1f)
+                          xx += step
+                      }
+                  }
+                  drawRoundRect(
+                      Color.Black.copy(alpha = 0.18f),
+                      Offset(tx, ty),
+                      Size(thumbW, thumbD),
+                      CornerRadius(rr, rr),
+                      style = Stroke(1.dp.toPx())
+                  )
+              }
+          }
+
+          // ============================================================
+          // Round parameter button with value ring (HIG: tick/ring feedback for sliders)
+          // ============================================================
+
+          @Composable
+          fun ParamButton(
+              icon: ImageVector,
+              title: String,
+              valueText: String,
+              selected: Boolean,
+              progress: Float,        // -1..1 for bipolar, 0..1 for unipolar
+              bipolar: Boolean,
+              action: () -> Unit
+          ) {
+              val p = LocalPalette.current
+              Column(
+                  Modifier.width(68.dp).tappable("$title $valueText", role = Role.RadioButton, action = action)
+                      .semantics { this.selected = selected },
+                  horizontalAlignment = Alignment.CenterHorizontally
+              ) {
+                  Box(Modifier.size(56.dp), contentAlignment = Alignment.Center) {
+                      Canvas(Modifier.fillMaxSize()) {
+                          val sw = 3.dp.toPx()
+                          val inset = sw / 2f + 1.dp.toPx()
+                          val arcSize = Size(size.width - 2 * inset, size.height - 2 * inset)
+                          // Fill disc
+                          drawCircle(
+                              if (selected) p.label.copy(alpha = if (p.dark) 0.16f else 0.10f)
+                              else p.label.copy(alpha = if (p.dark) 0.08f else 0.06f),
+                              radius = size.minDimension / 2f - inset
+                          )
+                          // Track
+                          drawArc(
+                              p.label.copy(alpha = 0.18f), -90f, 360f, false,
+                              topLeft = Offset(inset, inset), size = arcSize, style = Stroke(sw)
+                          )
+                          val sweep = if (bipolar) progress * 180f else progress * 360f
+                          if (abs(sweep) > 0.5f) {
+                              drawArc(
+                                  p.accent, -90f, sweep, false,
+                                  topLeft = Offset(inset, inset), size = arcSize,
+                                  style = Stroke(sw, cap = StrokeCap.Round)
+                              )
+                          }
+                      }
+                      if (selected) {
+                          Txt(valueText, T.subhead.semibold().tnum(), p.label, maxLines = 1, align = TextAlign.Center)
+                      } else {
+                          Image(icon, null, Modifier.size(22.dp), colorFilter = ColorFilter.tint(p.label))
+                      }
+                  }
+                  Spacer(Modifier.height(4.dp))
+                  Txt(
+                      title,
+                      if (selected) T.caption1.semibold() else T.caption1,
+                      if (selected) p.label else p.secondary,
+                      maxLines = 1, align = TextAlign.Center
+                  )
+              }
+          }
+
+          // ============================================================
+          // Ruler dial (HIG: Sliders — tick marks, labels, live feedback, exact value)
+          // ============================================================
+
+          @Composable
+          fun RulerSlider(
+              value: Float,
+              onValueChange: (Float) -> Unit,
+              onFinished: () -> Unit,
+              range: ClosedFloatingPointRange<Float>,
+              step: Float,
+              majorEvery: Int,
+              label: String,
+              modifier: Modifier = Modifier,
+              default: Float = 0f,
+              snapZero: Boolean = true,
+              labelEvery: Int = 2,
+              format: (Float) -> String = { it.roundToInt().toString() }
+          ) {
+              val p = LocalPalette.current
+              val settings = LocalSettings.current
+              val view = LocalView.current
+              val density = LocalDensity.current
+              val change by rememberUpdatedState(onValueChange)
+              val finish by rememberUpdatedState(onFinished)
+              val current by rememberUpdatedState(value)
+              val pxPerStep = with(density) { 9.dp.toPx() }
+              val pxPerUnit = pxPerStep / step
+              val tm = rememberTextMeasurer()
+              var lastTick by remember { mutableIntStateOf(Int.MIN_VALUE) }
+              val labelStyle = T.caption1.tnum().copy(color = p.secondary)
+
+              Column(modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                  Box(
+                      Modifier
+                          .clip(RoundedCornerShape(12.dp))
+                          .background(p.label.copy(alpha = if (p.dark) 0.14f else 0.08f))
+                          .padding(horizontal = 12.dp, vertical = 3.dp)
+                  ) {
+                      Txt(format(value), T.footnote.semibold().tnum(), p.label, maxLines = 1)
+                  }
+                  Box(
+                      Modifier
+                          .fillMaxWidth()
+                          .height(54.dp)
+                          .pointerInput(range, step) {
+                              detectTapGestures(onDoubleTap = {
+                                  change(default)
+                                  view.confirmTick(settings.haptics)
+                                  finish()
+                              })
+                          }
+                          .pointerInput(range, step) {
+                              var acc = 0f
+                              detectHorizontalDragGestures(
+                                  onDragStart = { acc = current },
+                                  onDragEnd = { finish() },
+                                  onDragCancel = { finish() }
+                              ) { c, dx ->
+                                  c.consume()
+                                  acc = (acc - dx / pxPerUnit).coerceIn(range.start, range.endInclusive)
+                                  var v = acc
+                                  val spansZero = range.start < 0f && range.endInclusive > 0f
+                                  if (snapZero && spansZero && abs(v) < step * 0.6f) v = 0f
+                                  val idx = floor(v / step).toInt()
+                                  if (idx != lastTick) {
+                                      lastTick = idx
+                                      if (v == 0f && snapZero && spansZero) view.confirmTick(settings.haptics)
+                                      else view.tick(settings.haptics)
+                                  }
+                                  change(v)
+                              }
+                          }
+                          .semantics {
+                              contentDescription = label
+                              progressBarRangeInfo = ProgressBarRangeInfo(value, range)
+                              setProgress { v ->
+                                  change(v.coerceIn(range.start, range.endInclusive))
+                                  finish()
+                                  true
+                              }
+                          }
+                  ) {
+                      Canvas(Modifier.fillMaxSize()) {
+                          val cx = size.width / 2f
+                          val half = cx
+                          val firstIdx = floor((value - half / pxPerUnit) / step).toInt()
+                          val lastIdx = ceil((value + half / pxPerUnit) / step).toInt()
+                          val top = 8.dp.toPx()
+                          for (i in firstIdx..lastIdx) {
+                              val tv = i * step
+                              if (tv < range.start - 1e-3f || tv > range.endInclusive + 1e-3f) continue
+                              val x = cx + (tv - value) * pxPerUnit
+                              val d = (abs(x - cx) / half).coerceIn(0f, 1f)
+                              val major = (i % majorEvery) == 0
+                              val a = (1f - d * d).coerceIn(0f, 1f)
+                              val len = (if (major) 20.dp.toPx() else 11.dp.toPx()) * (1f - 0.3f * d)
+                              drawLine(
+                                  p.label.copy(alpha = (if (major) 0.8f else 0.42f) * a),
+                                  Offset(x, top), Offset(x, top + len),
+                                  strokeWidth = (if (major) 1.5.dp else 1.dp).toPx(), cap = StrokeCap.Round
+                              )
+                              if (major && ((i / majorEvery) % labelEvery) == 0) {
+                                  val layout = tm.measure(format(tv), labelStyle)
+                                  drawText(
+                                      layout,
+                                      topLeft = Offset(x - layout.size.width / 2f, top + 24.dp.toPx()),
+                                      alpha = a
+                                  )
+                              }
+                          }
+                          drawLine(
+                              p.accent,
+                              Offset(cx, 2.dp.toPx()), Offset(cx, 34.dp.toPx()),
+                              strokeWidth = 2.5.dp.toPx(), cap = StrokeCap.Round
+                          )
+                      }
+                  }
+              }
+          }
+
+          // ============================================================
+          // Simple linear slider (HIG: Sliders) used in Settings
+          // ============================================================
+
+          @Composable
+          fun IosSlider(
+              label: String,
+              value: Float,
+              onValueChange: (Float) -> Unit,
+              range: ClosedFloatingPointRange<Float> = 0f..1f,
+              bipolar: Boolean = false,
+              default: Float = 0f,
+              onFinished: () -> Unit = {},
+              display: (Float) -> String = { (it * 100).roundToInt().toString() }
+          ) {
+              val p = LocalPalette.current
+              val change by rememberUpdatedState(onValueChange)
+              val finish by rememberUpdatedState(onFinished)
+              var widthPx by remember { mutableStateOf(1f) }
+              val thumbR = with(LocalDensity.current) { 14.dp.toPx() }
+
+              fun fromX(x: Float): Float {
+                  val usable = (widthPx - 2f * thumbR).coerceAtLeast(1f)
+                  val frac = ((x - thumbR) / usable).coerceIn(0f, 1f)
+                  var v = range.start + frac * (range.endInclusive - range.start)
+                  if (bipolar && abs(v) < 0.02f * (range.endInclusive - range.start)) v = 0f
+                  return v
+              }
+
+              Column(Modifier.fillMaxWidth()) {
+                  Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                      Txt(label, T.subhead, p.secondary, maxLines = 1)
+                      Txt(display(value), T.subhead.tnum(), p.label, maxLines = 1)
+                  }
+                  Box(
+                      Modifier
+                          .fillMaxWidth()
+                          .height(44.dp)
+                          .onSizeChanged { widthPx = it.width.toFloat() }
+                          .pointerInput(range) {
+                              detectTapGestures(
+                                  onDoubleTap = {
+                                      change(default)
+                                      finish()
+                                  },
+                                  onTap = { o ->
+                                      change(fromX(o.x))
+                                      finish()
+                                  }
+                              )
+                          }
+                          .pointerInput(range) {
+                              detectHorizontalDragGestures(
+                                  onDragEnd = { finish() },
+                                  onDragCancel = { finish() }
+                              ) { c, _ ->
+                                  c.consume()
+                                  change(fromX(c.position.x))
+                              }
+                          }
+                          .semantics {
+                              contentDescription = label
+                              progressBarRangeInfo = ProgressBarRangeInfo(value, range)
+                              setProgress { v ->
+                                  change(v.coerceIn(range.start, range.endInclusive))
+                                  finish()
+                                  true
+                              }
+                          }
+                  ) {
+                      Canvas(Modifier.fillMaxSize()) {
+                          val r = thumbR
+                          val cy = size.height / 2f
+                          val trackH = 4.dp.toPx()
+                          val x0 = r
+                          val x1 = size.width - r
+                          val span = range.endInclusive - range.start
+                          val frac = ((value - range.start) / span).coerceIn(0f, 1f)
+                          val tx = x0 + frac * (x1 - x0)
+                          val zeroFrac = ((0f - range.start) / span).coerceIn(0f, 1f)
+                          val fillFrom = if (bipolar) x0 + zeroFrac * (x1 - x0) else x0
+
+                          drawRoundRect(
+                              p.separator, Offset(x0, cy - trackH / 2f), Size(x1 - x0, trackH),
+                              CornerRadius(trackH / 2f)
+                          )
+                          val left = minOf(fillFrom, tx)
+                          val right = maxOf(fillFrom, tx)
+                          if (right - left > 0.5f) {
+                              drawRoundRect(
+                                  p.accent, Offset(left, cy - trackH / 2f), Size(right - left, trackH),
+                                  CornerRadius(trackH / 2f)
+                              )
+                          }
+                          drawCircle(Color.Black.copy(alpha = 0.25f), r + 1.dp.toPx(), Offset(tx, cy + 1.dp.toPx()))
+                          drawCircle(Color.White, r, Offset(tx, cy))
+                          drawCircle(p.tertiary, r, Offset(tx, cy), style = Stroke(1.dp.toPx()))
+                      }
+                  }
+              }
+          }
+          SOFT_EOF_7F3A
+          mkdir -p "app/src/main/java/com/softeditor/app"
+          cat > "app/src/main/java/com/softeditor/app/EditorScreen.kt" <<'SOFT_EOF_7F3A'
+          package com.softeditor.app
+
+          import android.Manifest
+          import android.content.Intent
+          import android.content.pm.PackageManager
+          import android.graphics.Bitmap
+          import android.os.Build
+          import androidx.activity.compose.BackHandler
+          import androidx.activity.compose.rememberLauncherForActivityResult
+          import androidx.activity.result.PickVisualMediaRequest
+          import androidx.activity.result.contract.ActivityResultContracts
+          import androidx.compose.animation.Crossfade
+          import androidx.compose.animation.animateContentSize
+          import androidx.compose.animation.core.LinearEasing
+          import androidx.compose.animation.core.RepeatMode
+          import androidx.compose.animation.core.animateDpAsState
+          import androidx.compose.animation.core.animateFloat
+          import androidx.compose.animation.core.infiniteRepeatable
+          import androidx.compose.animation.core.rememberInfiniteTransition
+          import androidx.compose.animation.core.spring
+          import androidx.compose.animation.core.tween
+          import androidx.compose.foundation.Canvas
+          import androidx.compose.foundation.Image
+          import androidx.compose.foundation.background
+          import androidx.compose.foundation.border
+          import androidx.compose.foundation.gestures.detectDragGestures
+          import androidx.compose.foundation.gestures.detectTapGestures
+          import androidx.compose.foundation.horizontalScroll
+          import androidx.compose.foundation.layout.Arrangement
+          import androidx.compose.foundation.layout.Box
+          import androidx.compose.foundation.layout.BoxWithConstraints
+          import androidx.compose.foundation.layout.Column
+          import androidx.compose.foundation.layout.PaddingValues
+          import androidx.compose.foundation.layout.Row
+          import androidx.compose.foundation.layout.RowScope
+          import androidx.compose.foundation.layout.Spacer
+          import androidx.compose.foundation.layout.fillMaxHeight
+          import androidx.compose.foundation.layout.fillMaxSize
+          import androidx.compose.foundation.layout.fillMaxWidth
+          import androidx.compose.foundation.layout.height
+          import androidx.compose.foundation.layout.heightIn
+          import androidx.compose.foundation.layout.navigationBarsPadding
+          import androidx.compose.foundation.layout.offset
+          import androidx.compose.foundation.layout.padding
+          import androidx.compose.foundation.layout.size
+          import androidx.compose.foundation.layout.statusBarsPadding
+          import androidx.compose.foundation.layout.width
+          import androidx.compose.foundation.lazy.LazyRow
+          import androidx.compose.foundation.lazy.items
+          import androidx.compose.foundation.lazy.itemsIndexed
+          import androidx.compose.foundation.rememberScrollState
+          import androidx.compose.foundation.shape.CircleShape
+          import androidx.compose.foundation.shape.RoundedCornerShape
+          import androidx.compose.foundation.text.BasicTextField
+          import androidx.compose.foundation.text.KeyboardActions
+          import androidx.compose.foundation.text.KeyboardOptions
+          import androidx.compose.foundation.verticalScroll
+          import androidx.compose.material.icons.Icons
+          import androidx.compose.material.icons.rounded.Add
+          import androidx.compose.material.icons.rounded.AddPhotoAlternate
+          import androidx.compose.material.icons.rounded.AutoAwesome
+          import androidx.compose.material.icons.rounded.BarChart
+          import androidx.compose.material.icons.rounded.Brightness6
+          import androidx.compose.material.icons.rounded.Brush
+          import androidx.compose.material.icons.rounded.BlurOn
+          import androidx.compose.material.icons.rounded.Check
+          import androidx.compose.material.icons.rounded.Close
+          import androidx.compose.material.icons.rounded.Colorize
+          import androidx.compose.material.icons.rounded.Compare
+          import androidx.compose.material.icons.rounded.Crop
+          import androidx.compose.material.icons.rounded.Delete
+          import androidx.compose.material.icons.rounded.Edit
+          import androidx.compose.material.icons.rounded.Flip
+          import androidx.compose.material.icons.rounded.Palette
+          import androidx.compose.material.icons.rounded.Redo
+          import androidx.compose.material.icons.rounded.RotateLeft
+          import androidx.compose.material.icons.rounded.RotateRight
+          import androidx.compose.material.icons.rounded.Settings
+          import androidx.compose.material.icons.rounded.Share
+          import androidx.compose.material.icons.rounded.TextFields
+          import androidx.compose.material.icons.rounded.Tonality
+          import androidx.compose.material.icons.rounded.Tune
+          import androidx.compose.material.icons.rounded.Undo
+          import androidx.compose.material.icons.rounded.Vignette
+          import androidx.compose.material.icons.rounded.WbIncandescent
+          import androidx.compose.material.icons.rounded.WbSunny
+          import androidx.compose.runtime.Composable
+          import androidx.compose.runtime.LaunchedEffect
+          import androidx.compose.runtime.State
+          import androidx.compose.runtime.getValue
+          import androidx.compose.runtime.mutableStateOf
+          import androidx.compose.runtime.produceState
+          import androidx.compose.runtime.remember
+          import androidx.compose.runtime.rememberCoroutineScope
+          import androidx.compose.runtime.setValue
+          import androidx.compose.ui.Alignment
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.draw.blur
+          import androidx.compose.ui.draw.clip
+          import androidx.compose.ui.draw.shadow
+          import androidx.compose.ui.focus.FocusRequester
+          import androidx.compose.ui.focus.focusRequester
+          import androidx.compose.ui.geometry.CornerRadius
+          import androidx.compose.ui.geometry.Offset
+          import androidx.compose.ui.geometry.Size
+          import androidx.compose.ui.graphics.BlendMode
+          import androidx.compose.ui.graphics.Brush
+          import androidx.compose.ui.graphics.Color
+          import androidx.compose.ui.graphics.ColorFilter
+          import androidx.compose.ui.graphics.ColorMatrix as CColorMatrix
+          import androidx.compose.ui.graphics.FilterQuality
+          import androidx.compose.ui.graphics.ImageBitmap
+          import androidx.compose.ui.graphics.Path
+          import androidx.compose.ui.graphics.SolidColor
+          import androidx.compose.ui.graphics.StrokeCap
+          import androidx.compose.ui.graphics.StrokeJoin
+          import androidx.compose.ui.graphics.asImageBitmap
+          import androidx.compose.ui.graphics.drawscope.Stroke
+          import androidx.compose.ui.graphics.graphicsLayer
+          import androidx.compose.ui.graphics.toArgb
+          import androidx.compose.ui.graphics.vector.ImageVector
+          import androidx.compose.ui.input.pointer.pointerInput
+          import androidx.compose.ui.layout.ContentScale
+          import androidx.compose.ui.platform.LocalContext
+          import androidx.compose.ui.platform.LocalDensity
+          import androidx.compose.ui.platform.LocalView
+          import androidx.compose.ui.semantics.Role
+          import androidx.compose.ui.semantics.contentDescription
+          import androidx.compose.ui.semantics.role
+          import androidx.compose.ui.semantics.selected
+          import androidx.compose.ui.semantics.semantics
+          import androidx.compose.ui.text.TextStyle
+          import androidx.compose.ui.text.drawText
+          import androidx.compose.ui.text.font.FontFamily
+          import androidx.compose.ui.text.font.FontWeight
+          import androidx.compose.ui.text.input.ImeAction
+          import androidx.compose.ui.text.rememberTextMeasurer
+          import androidx.compose.ui.text.style.TextAlign
+          import androidx.compose.ui.unit.Dp
+          import androidx.compose.ui.unit.dp
+          import androidx.compose.ui.window.Dialog
+          import androidx.core.content.ContextCompat
+          import androidx.lifecycle.viewmodel.compose.viewModel
+          import kotlinx.coroutines.Dispatchers
+          import kotlinx.coroutines.delay
+          import kotlinx.coroutines.launch
+          import kotlinx.coroutines.withContext
+          import kotlin.math.abs
+          import kotlin.math.hypot
+          import kotlin.math.roundToInt
+
+          // ============================================================
+          // App root
+          // ============================================================
+
+          @Composable
+          fun SoftEditorApp(vm: EditorViewModel = viewModel()) {
+              val ctx = LocalContext.current
+              val settings = remember { AppSettings(ctx) }
+              SoftTheme(settings) { AppContent(vm, settings) }
+          }
+
+          @Composable
+          private fun AppContent(vm: EditorViewModel, settings: AppSettings) {
+              val p = LocalPalette.current
+              val ctx = LocalContext.current
+              val scope = rememberCoroutineScope()
+              val tilt = rememberTilt(settings.parallax)
+              var toast by remember { mutableStateOf<String?>(null) }
+              var busy by remember { mutableStateOf(false) }
+              var confirmClose by remember { mutableStateOf(false) }
+              var showSettings by remember { mutableStateOf(false) }
+
+              val ambientThumb by produceState<ImageBitmap?>(null, vm.preview) {
+                  val pv = vm.preview
+                  value = if (pv == null) null else withContext(Dispatchers.Default) { makeThumb(pv, 48).asImageBitmap() }
+              }
+
+              val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+                  if (uri != null) {
+                      scope.launch {
+                          busy = true
+                          val bmp = try {
+                              withContext(Dispatchers.IO) { loadBitmap(ctx, uri) }
+                          } catch (e: Throwable) {
+                              null
+                          }
+                          busy = false
+                          if (bmp != null) vm.loadSource(bmp) else toast = S.loadFailed
+                      }
+                  }
+              }
+              val pickPhoto: () -> Unit = {
+                  picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+              }
+
+              val doSave: () -> Unit = {
+                  scope.launch {
+                      busy = true
+                      val ok = try {
+                          withContext(Dispatchers.Default) {
+                              val bmp = vm.render()
+                              if (bmp != null) saveToGallery(ctx, bmp, settings.png, settings.quality) else false
+                          }
+                      } catch (e: Throwable) {
+                          false
+                      }
+                      busy = false
+                      toast = if (ok) S.saved else S.saveFailed
+                  }
+              }
+
+              val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+                  if (granted) doSave() else toast = S.permissionDenied
+              }
+
+              val onSave: () -> Unit = {
+                  val needsPermission = Build.VERSION.SDK_INT < 29 &&
+                      ContextCompat.checkSelfPermission(ctx, Manifest.permission.WRITE_EXTERNAL_STORAGE) !=
+                      PackageManager.PERMISSION_GRANTED
+                  if (needsPermission) permLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE) else doSave()
+              }
+
+              val onShare: () -> Unit = {
+                  scope.launch {
+                      busy = true
+                      val uri = try {
+                          withContext(Dispatchers.Default) {
+                              vm.render()?.let { writeShareFile(ctx, it) }
+                          }
+                      } catch (e: Throwable) {
+                          null
+                      }
+                      busy = false
+                      if (uri != null) {
+                          val send = Intent(Intent.ACTION_SEND).apply {
+                              type = "image/jpeg"
+                              putExtra(Intent.EXTRA_STREAM, uri)
+                              addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                          }
+                          ctx.startActivity(Intent.createChooser(send, S.share))
+                      } else {
+                          toast = S.saveFailed
+                      }
+                  }
+              }
+
+              val onClose: () -> Unit = {
+                  if (vm.hasEdits) confirmClose = true else vm.clear()
+              }
+
+              BackHandler(enabled = vm.source != null) { onClose() }
+
+              Box(Modifier.fillMaxSize()) {
+                  Ambient(ambientThumb, tilt)
+                  if (vm.source == null) {
+                      StartScreen(pickPhoto, { showSettings = true }, tilt)
+                  } else {
+                      EditorScreen(vm, settings, tilt, onSave, onShare, onClose) { showSettings = true }
+                  }
+                  if (busy) BusyOverlay()
+                  toast?.let { message ->
+                      Box(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 72.dp)) {
+                          Box(
+                              Modifier
+                                  .clip(RoundedCornerShape(22.dp))
+                                  .background(p.label)
+                                  .padding(horizontal = 18.dp, vertical = 12.dp)
+                          ) {
+                              Txt(message, T.subhead, p.background)
+                          }
+                      }
+                      LaunchedEffect(message) {
+                          delay(2200)
+                          toast = null
+                      }
+                  }
+                  if (showSettings) SettingsSheet(settings) { showSettings = false }
+                  if (confirmClose) {
+                      ConfirmDialog(
+                          title = S.discardTitle,
+                          message = S.discardMessage,
+                          confirmLabel = S.discard,
+                          onConfirm = {
+                              confirmClose = false
+                              vm.clear()
+                          },
+                          onCancel = { confirmClose = false }
+                      )
+                  }
+              }
+          }
+
+          // ============================================================
+          // Ambient background (standard material in the content layer; blurred glow from the photo)
+          // ============================================================
+
+          @Composable
+          fun Ambient(thumb: ImageBitmap?, tilt: State<Offset>) {
+              val p = LocalPalette.current
+              val settings = LocalSettings.current
+              val satFilter = remember { ColorFilter.colorMatrix(CColorMatrix().apply { setToSaturation(1.5f) }) }
+              Box(Modifier.fillMaxSize().background(p.background)) {
+                  if (thumb != null) {
+                      if (settings.ambient) {
+                          Image(
+                              thumb, null,
+                              Modifier
+                                  .fillMaxSize()
+                                  .blur(28.dp)
+                                  .graphicsLayer {
+                                      scaleX = 1.4f
+                                      scaleY = 1.4f
+                                      translationX = tilt.value.x * 18.dp.toPx()
+                                      translationY = tilt.value.y * 18.dp.toPx()
+                                  },
+                              contentScale = ContentScale.Crop,
+                              colorFilter = satFilter,
+                              filterQuality = FilterQuality.High
+                          )
+                          Box(
+                              Modifier.fillMaxSize().background(
+                                  if (p.dark) Color.Black.copy(alpha = 0.60f) else Color.White.copy(alpha = 0.72f)
+                              )
+                          )
+                      }
+                  } else {
+                      Canvas(Modifier.fillMaxSize()) {
+                          val t = tilt.value
+                          val a = if (p.dark) 0.55f else 0.32f
+                          val c1 = Offset(size.width * 0.15f + t.x * 36.dp.toPx(), size.height * 0.18f + t.y * 36.dp.toPx())
+                          val r1 = size.width * 0.85f
+                          drawCircle(
+                              Brush.radialGradient(listOf(p.accentFill.copy(alpha = a), Color.Transparent), center = c1, radius = r1),
+                              radius = r1, center = c1
+                          )
+                          val c2 = Offset(size.width * 0.9f - t.x * 60.dp.toPx(), size.height * 0.85f - t.y * 60.dp.toPx())
+                          val r2 = size.width * 0.95f
+                          drawCircle(
+                              Brush.radialGradient(listOf(p.accentFill.copy(alpha = a * 0.7f), Color.Transparent), center = c2, radius = r2),
+                              radius = r2, center = c2
+                          )
+                      }
+                  }
+              }
+          }
+
+          // ============================================================
+          // Start screen
+          // ============================================================
+
+          @Composable
+          fun AppIconPlate(tilt: State<Offset>) {
+              val density = LocalDensity.current
+              val shape = RoundedCornerShape(28.dp)
+              Box(
+                  Modifier
+                      .size(112.dp)
+                      .graphicsLayer {
+                          rotationY = tilt.value.x * 10f
+                          rotationX = -tilt.value.y * 10f
+                          cameraDistance = 16f * density.density
+                      }
+                      .shadow(26.dp, shape, clip = false, ambientColor = Color.Black.copy(alpha = 0.5f), spotColor = Color.Black.copy(alpha = 0.5f))
+                      .clip(shape)
+                      .background(Color(250, 250, 250))
+              ) {
+                  Canvas(Modifier.fillMaxSize()) {
+                      val d = size.width * 0.64f
+                      val c = center
+                      drawCircle(
+                          Brush.verticalGradient(
+                              listOf(Color(15, 94, 239), Color(12, 84, 231)),
+                              startY = c.y - d / 2f, endY = c.y + d / 2f
+                          ),
+                          radius = d / 2f, center = c
+                      )
+                      val sx = size.width * (0.5f + 0.9f * tilt.value.x)
+                      drawRect(
+                          Brush.linearGradient(
+                              listOf(Color.Transparent, Color.White.copy(alpha = 0.45f), Color.Transparent),
+                              start = Offset(sx - 60.dp.toPx(), 0f),
+                              end = Offset(sx + 20.dp.toPx(), size.height)
+                          )
+                      )
+                  }
+              }
+          }
+
+          @Composable
+          fun StartScreen(onPick: () -> Unit, onSettings: () -> Unit, tilt: State<Offset>) {
+              val p = LocalPalette.current
+              Box(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+                  GlassCircle(
+                      Icons.Rounded.Settings, S.settings, tilt,
+                      Modifier.align(Alignment.TopEnd).padding(16.dp), action = onSettings
+                  )
+                  Column(
+                      Modifier.fillMaxSize().padding(horizontal = 24.dp),
+                      horizontalAlignment = Alignment.CenterHorizontally,
+                      verticalArrangement = Arrangement.Center
+                  ) {
+                      AppIconPlate(tilt)
+                      Spacer(Modifier.height(28.dp))
+                      Txt(S.appName, T.largeTitle, p.label, align = TextAlign.Center)
+                      Spacer(Modifier.height(8.dp))
+                      Txt(S.startSubtitle, T.body, p.secondary, align = TextAlign.Center)
+                      Spacer(Modifier.height(36.dp))
+                      Box(
+                          Modifier
+                              .fillMaxWidth()
+                              .heightIn(min = 54.dp)
+                              .shadow(16.dp, RoundedCornerShape(27.dp), clip = false, ambientColor = p.accentFill, spotColor = p.accentFill)
+                              .clip(RoundedCornerShape(27.dp))
+                              .background(p.accentFill)
+                              .tappable(S.choosePhoto, action = onPick),
+                          contentAlignment = Alignment.Center
+                      ) {
+                          Row(verticalAlignment = Alignment.CenterVertically) {
+                              Image(
+                                  Icons.Rounded.AddPhotoAlternate, null, Modifier.size(22.dp),
+                                  colorFilter = ColorFilter.tint(p.onAccentFill)
+                              )
+                              Spacer(Modifier.width(8.dp))
+                              Txt(S.choosePhoto, T.headline, p.onAccentFill, maxLines = 1)
+                          }
+                      }
+                  }
+              }
+          }
+
+          // ============================================================
+          // Editor screen
+          // ============================================================
+
+          @Composable
+          fun EditorScreen(
+              vm: EditorViewModel,
+              settings: AppSettings,
+              tilt: State<Offset>,
+              onSave: () -> Unit,
+              onShare: () -> Unit,
+              onClose: () -> Unit,
+              onSettings: () -> Unit
+          ) {
+              val prev = vm.preview ?: return
+              val geo = vm.geo
+              val base by produceState<Bitmap?>(null, prev, geo) {
+                  value = withContext(Dispatchers.Default) { applyGeometry(prev, geo) }
+              }
+              val view = LocalView.current
+
+              Column(Modifier.fillMaxSize().statusBarsPadding()) {
+                  // Top bar: glass groups floating over the ambient background
+                  Row(
+                      Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                      verticalAlignment = Alignment.CenterVertically
+                  ) {
+                      Row(Modifier.glass(RoundedCornerShape(22.dp), tilt)) {
+                          GlassIconBtn(Icons.Rounded.Close, S.close, action = onClose)
+                          GlassIconBtn(Icons.Rounded.Undo, S.undo, enabled = vm.canUndo) {
+                              view.tick(settings.haptics)
+                              vm.undo()
+                          }
+                          GlassIconBtn(Icons.Rounded.Redo, S.redo, enabled = vm.canRedo) {
+                              view.tick(settings.haptics)
+                              vm.redo()
+                          }
+                      }
+                      Spacer(Modifier.weight(1f))
+                      Row(Modifier.glass(RoundedCornerShape(22.dp), tilt)) {
+                          GlassIconBtn(Icons.Rounded.Settings, S.settings, action = onSettings)
+                          CompareBtn(vm)
+                          GlassIconBtn(Icons.Rounded.Share, S.share, action = onShare)
+                      }
+                      Spacer(Modifier.width(8.dp))
+                      SaveCircle(S.save, Icons.Rounded.Check, action = onSave)
+                  }
+
+                  Box(Modifier.weight(1f).fillMaxWidth()) {
+                      base?.let { PhotoCanvas(vm, settings, it) }
+                  }
+
+                  BottomStack(vm, settings, tilt, base)
+              }
+          }
+
+          @Composable
+          fun CompareBtn(vm: EditorViewModel) {
+              val p = LocalPalette.current
+              Box(
+                  Modifier
+                      .size(44.dp)
+                      .pointerInput(Unit) {
+                          detectTapGestures(onPress = {
+                              vm.comparing = true
+                              tryAwaitRelease()
+                              vm.comparing = false
+                          })
+                      }
+                      .semantics {
+                          contentDescription = S.compare
+                          role = Role.Button
+                      },
+                  contentAlignment = Alignment.Center
+              ) {
+                  Image(
+                      Icons.Rounded.Compare, null, Modifier.size(22.dp),
+                      colorFilter = ColorFilter.tint(if (vm.comparing) p.accent else p.label)
+                  )
+              }
+          }
+
+          private fun Tool.icon(): ImageVector = when (this) {
+              Tool.Filters -> Icons.Rounded.AutoAwesome
+              Tool.Adjust -> Icons.Rounded.Tune
+              Tool.Crop -> Icons.Rounded.Crop
+              Tool.Draw -> Icons.Rounded.Brush
+              Tool.Text -> Icons.Rounded.TextFields
+          }
+
+          private fun Tool.title(): String = when (this) {
+              Tool.Filters -> S.tabFilters
+              Tool.Adjust -> S.tabAdjust
+              Tool.Crop -> S.tabCrop
+              Tool.Draw -> S.tabDraw
+              Tool.Text -> S.tabText
+          }
+
+          private fun Param.icon(): ImageVector = when (this) {
+              Param.Exposure -> Icons.Rounded.WbSunny
+              Param.Brightness -> Icons.Rounded.Brightness6
+              Param.Contrast -> Icons.Rounded.Tonality
+              Param.Saturation -> Icons.Rounded.Palette
+              Param.Warmth -> Icons.Rounded.WbIncandescent
+              Param.Tint -> Icons.Rounded.Colorize
+              Param.Fade -> Icons.Rounded.BlurOn
+              Param.Vignette -> Icons.Rounded.Vignette
+          }
+
+          // ============================================================
+          // Bottom: contextual tray + floating dock (both glass, functional layer)
+          // ============================================================
+
+          @Composable
+          fun BottomStack(vm: EditorViewModel, settings: AppSettings, tilt: State<Offset>, base: Bitmap?) {
+              Column(
+                  Modifier
+                      .fillMaxWidth()
+                      .padding(horizontal = 12.dp)
+                      .navigationBarsPadding()
+                      .padding(bottom = 8.dp, top = 6.dp),
+                  verticalArrangement = Arrangement.spacedBy(10.dp)
+              ) {
+                  Box(
+                      Modifier
+                          .fillMaxWidth()
+                          .glass(RoundedCornerShape(30.dp), tilt)
+                          .animateContentSize(spring(dampingRatio = 0.85f, stiffness = 400f))
+                  ) {
+                      Crossfade(vm.tool, animationSpec = tween(160), label = "panel") { t ->
+                          Column(
+                              Modifier.heightIn(max = 250.dp).verticalScroll(rememberScrollState())
+                          ) {
+                              when (t) {
+                                  Tool.Filters -> if (base != null) FiltersPanel(vm, settings, base)
+                                  Tool.Adjust -> AdjustPanel(vm, settings)
+                                  Tool.Crop -> CropPanel(vm, settings)
+                                  Tool.Draw -> DrawPanel(vm, settings)
+                                  Tool.Text -> TextPanel(vm, settings)
+                              }
+                          }
+                      }
+                  }
+                  Dock(vm, settings, tilt)
+              }
+          }
+
+          @Composable
+          fun Dock(vm: EditorViewModel, settings: AppSettings, tilt: State<Offset>) {
+              val p = LocalPalette.current
+              val view = LocalView.current
+              val tools = Tool.values()
+              BoxWithConstraints(
+                  Modifier
+                      .fillMaxWidth()
+                      .height(68.dp)
+                      .glass(RoundedCornerShape(34.dp), tilt, strong = true)
+                      .padding(6.dp)
+              ) {
+                  val itemW = maxWidth / tools.size
+                  val x by animateDpAsState(itemW * vm.tool.ordinal, spring(dampingRatio = 0.75f, stiffness = 420f), label = "dock")
+                  Box(
+                      Modifier
+                          .offset(x = x)
+                          .width(itemW)
+                          .fillMaxHeight()
+                          .clip(RoundedCornerShape(28.dp))
+                          .background(p.accentFill)
+                  )
+                  Row(Modifier.fillMaxSize()) {
+                      tools.forEach { t ->
+                          DockItem(t.icon(), t.title(), vm.tool == t) {
+                              if (vm.tool != t) view.tick(settings.haptics)
+                              vm.tool = t
+                          }
+                      }
+                  }
+              }
+          }
+
+          @Composable
+          fun RowScope.DockItem(icon: ImageVector, label: String, isSelected: Boolean, action: () -> Unit) {
+              val p = LocalPalette.current
+              val tint = if (isSelected) p.onAccentFill else p.label
+              Column(
+                  Modifier
+                      .weight(1f)
+                      .fillMaxHeight()
+                      .tappable(label, role = Role.Tab, action = action)
+                      .semantics { this.selected = isSelected },
+                  horizontalAlignment = Alignment.CenterHorizontally,
+                  verticalArrangement = Arrangement.Center
+              ) {
+                  Image(icon, null, Modifier.size(24.dp), colorFilter = ColorFilter.tint(tint))
+                  Spacer(Modifier.height(2.dp))
+                  Txt(label, if (isSelected) T.caption1.semibold() else T.caption1, tint, maxLines = 1)
+              }
+          }
+
+          // ============================================================
+          // Photo canvas (content layer: preview + overlays, no glass)
+          // ============================================================
+
+          @Composable
+          fun PhotoCanvas(vm: EditorViewModel, settings: AppSettings, base: Bitmap) {
+              val p = LocalPalette.current
+              val img = remember(base) { base.asImageBitmap() }
+              val matrix = vm.colorArray()
+              val filter = ColorFilter.colorMatrix(CColorMatrix(matrix))
+              val ar = base.width.toFloat() / base.height
+              val tm = rememberTextMeasurer()
+              val small = remember(base) { makeThumb(base, 96) }
+              val hist by produceState<Array<IntArray>?>(null, small, matrix.contentHashCode(), settings.histogram) {
+                  value = if (settings.histogram) withContext(Dispatchers.Default) { computeHistogram(small, matrix) } else null
+              }
+
+              BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp)) {
+                  val boxAr = maxWidth / maxHeight
+                  val w: Dp = if (ar > boxAr) maxWidth else maxHeight * ar
+                  val h: Dp = if (ar > boxAr) maxWidth / ar else maxHeight
+                  val photoShape = RoundedCornerShape(12.dp)
+
+                  val gestures: Modifier = when (vm.tool) {
+                      Tool.Draw -> Modifier
+                          .pointerInput(vm.tool) {
+                              detectDragGestures(
+                                  onDragStart = { o -> vm.beginStroke(o.x / size.width, o.y / size.height) },
+                                  onDragEnd = { vm.commit() },
+                                  onDragCancel = { vm.commit() },
+                                  onDrag = { change, _ ->
+                                      change.consume()
+                                      vm.extendStroke(change.position.x / size.width, change.position.y / size.height)
+                                  }
+                              )
+                          }
+                          .pointerInput(vm.tool) {
+                              detectTapGestures { o ->
+                                  vm.beginStroke(o.x / size.width, o.y / size.height)
+                                  vm.commit()
+                              }
+                          }
+                      Tool.Text -> Modifier
+                          .pointerInput(vm.tool) {
+                              detectTapGestures { o ->
+                                  vm.selectTextAt(
+                                      o.x / size.width, o.y / size.height,
+                                      size.width.toFloat(), size.height.toFloat()
+                                  )
+                              }
+                          }
+                          .pointerInput(vm.tool) {
+                              detectDragGestures(
+                                  onDragStart = { o ->
+                                      vm.selectTextAt(
+                                          o.x / size.width, o.y / size.height,
+                                          size.width.toFloat(), size.height.toFloat()
+                                      )
+                                  },
+                                  onDragEnd = { vm.commit() },
+                                  onDragCancel = { vm.commit() },
+                                  onDrag = { change, amount ->
+                                      change.consume()
+                                      vm.moveSelectedText(amount.x / size.width, amount.y / size.height)
+                                  }
+                              )
+                          }
+                      else -> Modifier
+                  }
+
+                  Box(
+                      Modifier
+                          .align(Alignment.Center)
+                          .size(w, h)
+                          .shadow(24.dp, photoShape, clip = false, ambientColor = Color.Black.copy(alpha = 0.5f), spotColor = Color.Black.copy(alpha = 0.5f))
+                          .clip(photoShape)
+                  ) {
+                      Image(
+                          bitmap = img,
+                          contentDescription = S.photo,
+                          modifier = Modifier.fillMaxSize(),
+                          contentScale = ContentScale.FillBounds,
+                          colorFilter = if (vm.comparing) null else filter,
+                          filterQuality = FilterQuality.High
+                      )
+                      Canvas(Modifier.fillMaxSize().then(gestures)) {
+                          if (vm.comparing) return@Canvas
+
+                          val v = vm.adj.vignette
+                          if (v > 0f) {
+                              val radius = hypot(size.width, size.height) / 2f
+                              drawRect(
+                                  brush = Brush.radialGradient(
+                                      0f to Color.Transparent,
+                                      0.55f to Color.Transparent,
+                                      1f to Color.Black.copy(alpha = 0.75f * v),
+                                      center = center,
+                                      radius = radius
+                                  )
+                              )
+                          }
+
+                          vm.strokes.forEach { s ->
+                              val pts = s.points
+                              if (pts.isNotEmpty()) {
+                                  val path = Path()
+                                  path.moveTo(pts[0].x * size.width, pts[0].y * size.height)
+                                  if (pts.size == 1) path.lineTo(pts[0].x * size.width + 0.1f, pts[0].y * size.height)
+                                  for (i in 1 until pts.size) {
+                                      path.lineTo(pts[i].x * size.width, pts[i].y * size.height)
+                                  }
+                                  drawPath(
+                                      path,
+                                      Color(s.color),
+                                      alpha = s.alpha,
+                                      style = Stroke(width = s.width * size.width, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                                  )
+                              }
+                          }
+
+                          vm.texts.forEachIndexed { i, t ->
+                              val family = when (t.family) {
+                                  1 -> FontFamily.Serif
+                                  2 -> FontFamily.Monospace
+                                  else -> FontFamily.SansSerif
+                              }
+                              val style = TextStyle(
+                                  color = Color(t.color),
+                                  fontSize = (t.size * size.width).toSp(),
+                                  fontWeight = if (t.bold) FontWeight.Bold else FontWeight.Normal,
+                                  fontFamily = family
+                              )
+                              val layout = tm.measure(t.text, style)
+                              val topLeft = Offset(
+                                  t.x * size.width - layout.size.width / 2f,
+                                  t.y * size.height - layout.size.height / 2f
+                              )
+                              drawText(layout, topLeft = topLeft)
+                              if (vm.tool == Tool.Text && i == vm.selectedText) {
+                                  drawRoundRect(
+                                      p.accent,
+                                      Offset(topLeft.x - 6.dp.toPx(), topLeft.y - 4.dp.toPx()),
+                                      Size(layout.size.width + 12.dp.toPx(), layout.size.height + 8.dp.toPx()),
+                                      CornerRadius(6.dp.toPx()),
+                                      style = Stroke(2.dp.toPx())
+                                  )
+                              }
+                          }
+
+                          // Grid + corner brackets while cropping
+                          if (vm.tool == Tool.Crop && settings.grid) {
+                              val gc = Color.White.copy(alpha = 0.55f)
+                              for (k in 1..2) {
+                                  drawLine(gc, Offset(size.width * k / 3f, 0f), Offset(size.width * k / 3f, size.height), 1.dp.toPx())
+                                  drawLine(gc, Offset(0f, size.height * k / 3f), Offset(size.width, size.height * k / 3f), 1.dp.toPx())
+                              }
+                              val len = 22.dp.toPx()
+                              val sw = 3.dp.toPx()
+                              val inset = 1.5.dp.toPx()
+                              fun bracket(x: Float, y: Float, dx: Float, dy: Float) {
+                                  drawLine(Color.White, Offset(x, y), Offset(x + dx * len, y), sw, StrokeCap.Round)
+                                  drawLine(Color.White, Offset(x, y), Offset(x, y + dy * len), sw, StrokeCap.Round)
+                              }
+                              bracket(inset, inset, 1f, 1f)
+                              bracket(size.width - inset, inset, -1f, 1f)
+                              bracket(inset, size.height - inset, 1f, -1f)
+                              bracket(size.width - inset, size.height - inset, -1f, -1f)
+                          }
+                      }
+
+                      // Histogram chip (over the photo: dimmed backdrop, per HIG guidance for media)
+                      Box(Modifier.align(Alignment.BottomEnd).padding(4.dp)) {
+                          ToggleButton(Icons.Rounded.BarChart, S.histogram, settings.histogram) {
+                              settings.update { histogram = !histogram }
+                          }
+                      }
+                      if (settings.histogram) {
+                          HistogramChip(hist, Modifier.align(Alignment.BottomStart).padding(10.dp))
+                      }
+                  }
+              }
+          }
+
+          @Composable
+          fun HistogramChip(h: Array<IntArray>?, modifier: Modifier) {
+              Box(
+                  modifier
+                      .size(width = 116.dp, height = 60.dp)
+                      .clip(RoundedCornerShape(12.dp))
+                      .background(Color.Black.copy(alpha = 0.55f))
+                      .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(12.dp))
+              ) {
+                  Canvas(Modifier.fillMaxSize().padding(6.dp)) {
+                      if (h == null) return@Canvas
+                      var mx = 1
+                      for (c in h) for (i in 1 until 63) if (c[i] > mx) mx = c[i]
+                      val colors = listOf(Color(255, 69, 58), Color(48, 209, 88), Color(10, 132, 255))
+                      for (ch in 0 until 3) {
+                          val path = Path()
+                          path.moveTo(0f, size.height)
+                          for (i in 0 until 64) {
+                              val x = size.width * i / 63f
+                              val v = (h[ch][i].toFloat() / mx).coerceIn(0f, 1f)
+                              path.lineTo(x, size.height * (1f - v))
+                          }
+                          path.lineTo(size.width, size.height)
+                          path.close()
+                          drawPath(path, colors[ch], alpha = 0.6f, blendMode = BlendMode.Plus)
+                      }
+                  }
+              }
+          }
+
+          // ============================================================
+          // Tool panels (inside the glass tray)
+          // ============================================================
+
+          @Composable
+          fun FiltersPanel(vm: EditorViewModel, settings: AppSettings, base: Bitmap) {
+              val p = LocalPalette.current
+              val view = LocalView.current
+              val thumb by produceState<ImageBitmap?>(null, base) {
+                  value = withContext(Dispatchers.Default) { makeThumb(base, 160).asImageBitmap() }
+              }
+              Column(Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 10.dp)) {
+                  LazyRow(
+                      contentPadding = PaddingValues(horizontal = 14.dp),
+                      horizontalArrangement = Arrangement.spacedBy(10.dp)
+                  ) {
+                      itemsIndexed(Looks) { i, look ->
+                          val sel = vm.filterIndex == i
+                          val shape = RoundedCornerShape(16.dp)
+                          val lookFilter = remember(look) {
+                              ColorFilter.colorMatrix(CColorMatrix(buildColorMatrix(look.params, Adjust())))
+                          }
+                          Column(
+                              Modifier
+                                  .width(68.dp)
+                                  .tappable(look.name, role = Role.RadioButton) {
+                                      if (!sel) view.tick(settings.haptics)
+                                      vm.selectFilter(i)
+                                  }
+                                  .semantics { this.selected = sel },
+                              horizontalAlignment = Alignment.CenterHorizontally
+                          ) {
+                              Box(
+                                  Modifier
+                                      .size(68.dp)
+                                      .clip(shape)
+                                      .then(if (sel) Modifier.border(3.dp, p.accent, shape) else Modifier)
+                              ) {
+                                  thumb?.let {
+                                      Image(
+                                          it, null, Modifier.fillMaxSize(),
+                                          contentScale = ContentScale.Crop,
+                                          colorFilter = lookFilter
+                                      )
+                                  }
+                              }
+                              Spacer(Modifier.height(5.dp))
+                              Txt(
+                                  look.name,
+                                  if (sel) T.caption1.semibold() else T.caption1,
+                                  if (sel) p.label else p.secondary,
+                                  maxLines = 1
+                              )
+                          }
+                      }
+                  }
+                  if (vm.filterIndex != 0) {
+                      Spacer(Modifier.height(6.dp))
+                      RulerSlider(
+                          value = vm.filterIntensity * 100f,
+                          onValueChange = { vm.filterIntensity = it / 100f },
+                          onFinished = { vm.commit() },
+                          range = 0f..100f, step = 2f, majorEvery = 5,
+                          label = S.intensity, default = 100f, snapZero = false, labelEvery = 2
+                      )
+                  }
+              }
+          }
+
+          @Composable
+          fun AdjustPanel(vm: EditorViewModel, settings: AppSettings) {
+              val view = LocalView.current
+              val prm = vm.adjustParam
+              Column(Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 10.dp)) {
+                  LazyRow(
+                      contentPadding = PaddingValues(horizontal = 12.dp),
+                      horizontalArrangement = Arrangement.spacedBy(4.dp)
+                  ) {
+                      items(Param.values().toList()) { q ->
+                          val v = vm.adj.get(q)
+                          ParamButton(
+                              icon = q.icon(),
+                              title = q.title,
+                              valueText = (v * 100f).roundToInt().toString(),
+                              selected = q == prm,
+                              progress = v,
+                              bipolar = !q.unipolar
+                          ) {
+                              if (q != prm) view.tick(settings.haptics)
+                              vm.adjustParam = q
+                          }
+                      }
+                  }
+                  Spacer(Modifier.height(6.dp))
+                  RulerSlider(
+                      value = vm.adj.get(prm) * 100f,
+                      onValueChange = { vm.adj = vm.adj.with(prm, it / 100f) },
+                      onFinished = { vm.commit() },
+                      range = if (prm.unipolar) 0f..100f else -100f..100f,
+                      step = 2f, majorEvery = 5,
+                      label = prm.title, default = 0f, snapZero = !prm.unipolar, labelEvery = 2
+                  )
+              }
+          }
+
+          @Composable
+          fun CropPanel(vm: EditorViewModel, settings: AppSettings) {
+              val view = LocalView.current
+              Column(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 8.dp)) {
+                  RulerSlider(
+                      value = vm.geo.angle,
+                      onValueChange = { vm.geo = vm.geo.copy(angle = it) },
+                      onFinished = { vm.commit() },
+                      range = -45f..45f, step = 1f, majorEvery = 5,
+                      label = S.straighten, default = 0f, snapZero = true, labelEvery = 3,
+                      format = { it.roundToInt().toString() + "\u00B0" }
+                  )
+                  LazyRow(
+                      contentPadding = PaddingValues(horizontal = 14.dp),
+                      horizontalArrangement = Arrangement.spacedBy(8.dp)
+                  ) {
+                      items(AspectOpt.values().toList()) { opt ->
+                          Chip(opt.label, vm.geo.aspect == opt) {
+                              view.tick(settings.haptics)
+                              vm.geo = vm.geo.copy(aspect = opt)
+                              vm.commit()
+                          }
+                      }
+                  }
+                  Row(
+                      Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                      horizontalArrangement = Arrangement.SpaceEvenly
+                  ) {
+                      ActionBtn(Icons.Rounded.RotateLeft, S.rotateLeft) {
+                          vm.geo = vm.geo.copy(turns = (vm.geo.turns + 3) % 4)
+                          vm.commit()
+                      }
+                      ActionBtn(Icons.Rounded.RotateRight, S.rotateRight) {
+                          vm.geo = vm.geo.copy(turns = (vm.geo.turns + 1) % 4)
+                          vm.commit()
+                      }
+                      ActionBtn(Icons.Rounded.Flip, S.flipH) {
+                          vm.geo = vm.geo.copy(flipH = !vm.geo.flipH)
+                          vm.commit()
+                      }
+                      ActionBtn(Icons.Rounded.Flip, S.flipV, iconRotation = 90f) {
+                          vm.geo = vm.geo.copy(flipV = !vm.geo.flipV)
+                          vm.commit()
+                      }
+                  }
+              }
+          }
+
+          @Composable
+          fun SwatchRow(selectedColor: Int, onPick: (Int) -> Unit) {
+              Row(
+                  Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
+                  horizontalArrangement = Arrangement.spacedBy(2.dp)
+              ) {
+                  Swatches.forEachIndexed { i, c ->
+                      ColorSwatch(c, S.colorNames[i], selectedColor == c.toArgb()) { onPick(c.toArgb()) }
+                  }
+              }
+          }
+
+          @Composable
+          fun DrawPanel(vm: EditorViewModel, settings: AppSettings) {
+              val p = LocalPalette.current
+              Column(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 8.dp)) {
+                  Row(
+                      Modifier.fillMaxWidth().padding(horizontal = 14.dp),
+                      verticalAlignment = Alignment.CenterVertically
+                  ) {
+                      Box(Modifier.weight(1f)) {
+                          Segmented(listOf("Pen", "Marker"), vm.brushKind) { vm.brushKind = it }
+                      }
+                      GlassIconBtn(Icons.Rounded.Undo, S.undo, enabled = vm.strokes.isNotEmpty()) { vm.undoStroke() }
+                      GlassIconBtn(Icons.Rounded.Delete, S.clearAll, tint = p.destructive, enabled = vm.strokes.isNotEmpty()) {
+                          vm.clearStrokes()
+                      }
+                  }
+                  SwatchRow(vm.brushColor) { vm.brushColor = it }
+                  RulerSlider(
+                      value = vm.brushLevel,
+                      onValueChange = { vm.brushLevel = it },
+                      onFinished = { },
+                      range = 0f..100f, step = 2f, majorEvery = 5,
+                      label = S.brushSize, default = 30f, snapZero = false, labelEvery = 2
+                  )
+              }
+          }
+
+          @Composable
+          fun TextPanel(vm: EditorViewModel, settings: AppSettings) {
+              val p = LocalPalette.current
+              var dialogFor by remember { mutableStateOf<String?>(null) }   // null = closed, "" = new, else edit
+              val selected = vm.selectedText in vm.texts.indices
+
+              Column(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 8.dp)) {
+                  Row(
+                      Modifier.fillMaxWidth().padding(horizontal = 14.dp),
+                      verticalAlignment = Alignment.CenterVertically
+                  ) {
+                      Row(
+                          Modifier.height(44.dp).tappable(S.addText) { dialogFor = "" },
+                          verticalAlignment = Alignment.CenterVertically
+                      ) {
+                          Image(Icons.Rounded.Add, null, Modifier.size(22.dp), colorFilter = ColorFilter.tint(p.accent))
+                          Spacer(Modifier.width(6.dp))
+                          Txt(S.addText, T.body, p.accent, maxLines = 1)
+                      }
+                      Spacer(Modifier.weight(1f))
+                      if (selected) {
+                          IconBtn(Icons.Rounded.Edit, S.editText) { dialogFor = vm.texts[vm.selectedText].text }
+                          IconBtn(Icons.Rounded.Delete, S.deleteText, tint = p.destructive) { vm.deleteSelected() }
+                      }
+                  }
+                  Box(Modifier.padding(horizontal = 14.dp)) {
+                      Segmented(listOf("Sans", "Serif", "Mono"), vm.textFamily) { f ->
+                          vm.textFamily = f
+                          vm.updateSelected { it.copy(family = f) }
+                          if (vm.selectedText >= 0) vm.commit()
+                      }
+                  }
+                  SwatchRow(vm.textColor) { c ->
+                      vm.textColor = c
+                      vm.updateSelected { it.copy(color = c) }
+                      if (vm.selectedText >= 0) vm.commit()
+                  }
+                  RulerSlider(
+                      value = vm.textLevel,
+                      onValueChange = { lv ->
+                          vm.textLevel = lv
+                          vm.updateSelected { it.copy(size = 0.03f + (lv / 100f) * 0.17f) }
+                      },
+                      onFinished = { if (vm.selectedText >= 0) vm.commit() },
+                      range = 0f..100f, step = 2f, majorEvery = 5,
+                      label = S.textSize, default = 35f, snapZero = false, labelEvery = 2
+                  )
+              }
+
+              dialogFor?.let { initial ->
+                  TextDialog(
+                      initial = initial,
+                      onDone = { text ->
+                          if (initial.isEmpty()) vm.addText(text) else {
+                              vm.updateSelected { it.copy(text = text) }
+                              vm.commit()
+                          }
+                          dialogFor = null
+                      },
+                      onCancel = { dialogFor = null }
+                  )
+              }
+          }
+
+          // ============================================================
+          // Dialogs & overlays
+          // ============================================================
+
+          @Composable
+          fun TextDialog(initial: String, onDone: (String) -> Unit, onCancel: () -> Unit) {
+              val p = LocalPalette.current
+              var value by remember { mutableStateOf(if (initial.isEmpty()) S.defaultText else initial) }
+              val focus = remember { FocusRequester() }
+              Dialog(onDismissRequest = onCancel) {
+                  Column(
+                      Modifier.clip(RoundedCornerShape(24.dp)).background(p.surface).padding(20.dp),
+                      verticalArrangement = Arrangement.spacedBy(16.dp)
+                  ) {
+                      Txt(S.textDialogTitle, T.headline, p.label)
+                      Box(
+                          Modifier
+                              .fillMaxWidth()
+                              .heightIn(min = 44.dp)
+                              .clip(RoundedCornerShape(12.dp))
+                              .background(p.fill)
+                              .padding(horizontal = 12.dp, vertical = 10.dp),
+                          contentAlignment = Alignment.CenterStart
+                      ) {
+                          BasicTextField(
+                              value = value,
+                              onValueChange = { value = it },
+                              modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                              textStyle = T.body.copy(color = p.label),
+                              cursorBrush = SolidColor(p.accent),
+                              singleLine = true,
+                              keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                              keyboardActions = KeyboardActions(onDone = {
+                                  if (value.isNotBlank()) onDone(value.trim())
+                              })
+                          )
+                      }
+                      Row(
+                          Modifier.fillMaxWidth(),
+                          horizontalArrangement = Arrangement.End,
+                          verticalAlignment = Alignment.CenterVertically
+                      ) {
+                          TextBtn(S.cancel, color = p.secondary, action = onCancel)
+                          Spacer(Modifier.width(8.dp))
+                          PrimaryPill(S.done) { if (value.isNotBlank()) onDone(value.trim()) }
+                      }
+                  }
+                  LaunchedEffect(Unit) {
+                      runCatching { focus.requestFocus() }
+                  }
+              }
+          }
+
+          @Composable
+          fun ConfirmDialog(
+              title: String,
+              message: String,
+              confirmLabel: String,
+              onConfirm: () -> Unit,
+              onCancel: () -> Unit
+          ) {
+              val p = LocalPalette.current
+              Dialog(onDismissRequest = onCancel) {
+                  Column(
+                      Modifier.clip(RoundedCornerShape(24.dp)).background(p.surface).padding(20.dp),
+                      verticalArrangement = Arrangement.spacedBy(8.dp)
+                  ) {
+                      Txt(title, T.headline, p.label)
+                      Txt(message, T.subhead, p.secondary)
+                      Spacer(Modifier.height(8.dp))
+                      Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                          TextBtn(S.cancel, action = onCancel)
+                          TextBtn(confirmLabel, color = p.destructive, action = onConfirm)
+                      }
+                  }
+              }
+          }
+
+          @Composable
+          fun BusyOverlay() {
+              val p = LocalPalette.current
+              val t = rememberInfiniteTransition(label = "spin")
+              val angle by t.animateFloat(
+                  0f, 360f,
+                  infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Restart),
+                  label = "angle"
+              )
+              Box(
+                  Modifier
+                      .fillMaxSize()
+                      .background(Color.Black.copy(alpha = 0.35f))
+                      .pointerInput(Unit) { detectTapGestures { } },
+                  contentAlignment = Alignment.Center
+              ) {
+                  Box(
+                      Modifier.size(80.dp).clip(RoundedCornerShape(20.dp)).background(p.surface),
+                      contentAlignment = Alignment.Center
+                  ) {
+                      Canvas(Modifier.size(32.dp).graphicsLayer { rotationZ = angle }) {
+                          drawArc(
+                              color = p.accent,
+                              startAngle = 0f,
+                              sweepAngle = 270f,
+                              useCenter = false,
+                              style = Stroke(3.dp.toPx(), cap = StrokeCap.Round)
+                          )
+                      }
+                  }
+              }
+          }
+          SOFT_EOF_7F3A
+          mkdir -p "app/src/main/java/com/softeditor/app"
+          cat > "app/src/main/java/com/softeditor/app/MainActivity.kt" <<'SOFT_EOF_7F3A'
+          package com.softeditor.app
+
+          import android.os.Bundle
+          import androidx.activity.ComponentActivity
+          import androidx.activity.compose.setContent
+          import androidx.activity.enableEdgeToEdge
+
+          class MainActivity : ComponentActivity() {
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  enableEdgeToEdge()
+                  super.onCreate(savedInstanceState)
+                  setContent {
+                      SoftEditorApp()
+                  }
+              }
+          }
+          SOFT_EOF_7F3A
+          mkdir -p "app/src/main/java/com/softeditor/app"
+          cat > "app/src/main/java/com/softeditor/app/Model.kt" <<'SOFT_EOF_7F3A'
+          package com.softeditor.app
+
+          import android.graphics.Bitmap
+          import androidx.compose.runtime.getValue
+          import androidx.compose.runtime.mutableFloatStateOf
+          import androidx.compose.runtime.mutableIntStateOf
+          import androidx.compose.runtime.mutableStateListOf
+          import androidx.compose.runtime.mutableStateOf
+          import androidx.compose.runtime.setValue
+          import androidx.compose.ui.geometry.Offset
+          import androidx.compose.ui.graphics.Color
+          import androidx.compose.ui.graphics.toArgb
+          import androidx.lifecycle.ViewModel
+          import kotlin.math.max
+
+          enum class Tool { Filters, Adjust, Crop, Draw, Text }
+
+          enum class AspectOpt(val label: String, val ratio: Float?) {
+              Original("Original", null),
+              Square("1:1", 1f),
+              R43("4:3", 4f / 3f),
+              R34("3:4", 3f / 4f),
+              R32("3:2", 3f / 2f),
+              R23("2:3", 2f / 3f),
+              R169("16:9", 16f / 9f),
+              R916("9:16", 9f / 16f)
+          }
+
+          data class Geometry(
+              val turns: Int = 0,
+              val flipH: Boolean = false,
+              val flipV: Boolean = false,
+              val angle: Float = 0f,
+              val aspect: AspectOpt = AspectOpt.Original
+          )
+
+          data class Adjust(
+              val exposure: Float = 0f,
+              val brightness: Float = 0f,
+              val contrast: Float = 0f,
+              val saturation: Float = 0f,
+              val warmth: Float = 0f,
+              val tint: Float = 0f,
+              val fade: Float = 0f,
+              val vignette: Float = 0f
+          )
+
+          enum class Param(val title: String, val unipolar: Boolean) {
+              Exposure("Exposure", false),
+              Brightness("Brightness", false),
+              Contrast("Contrast", false),
+              Saturation("Saturation", false),
+              Warmth("Warmth", false),
+              Tint("Tint", false),
+              Fade("Fade", true),
+              Vignette("Vignette", true)
+          }
+
+          fun Adjust.get(p: Param): Float = when (p) {
+              Param.Exposure -> exposure
+              Param.Brightness -> brightness
+              Param.Contrast -> contrast
+              Param.Saturation -> saturation
+              Param.Warmth -> warmth
+              Param.Tint -> tint
+              Param.Fade -> fade
+              Param.Vignette -> vignette
+          }
+
+          fun Adjust.with(p: Param, v: Float): Adjust = when (p) {
+              Param.Exposure -> copy(exposure = v)
+              Param.Brightness -> copy(brightness = v)
+              Param.Contrast -> copy(contrast = v)
+              Param.Saturation -> copy(saturation = v)
+              Param.Warmth -> copy(warmth = v)
+              Param.Tint -> copy(tint = v)
+              Param.Fade -> copy(fade = v)
+              Param.Vignette -> copy(vignette = v)
+          }
+
+          data class LookParams(
+              val sat: Float = 1f,
+              val contrast: Float = 1f,
+              val bright: Float = 0f,
+              val r: Float = 1f,
+              val g: Float = 1f,
+              val b: Float = 1f
+          )
+
+          class Look(val name: String, val params: LookParams)
+
+          val Looks = listOf(
+              Look("Original", LookParams()),
+              Look("Vivid", LookParams(sat = 1.4f, contrast = 1.1f)),
+              Look("Warm", LookParams(sat = 1.1f, r = 1.08f, b = 0.9f)),
+              Look("Cool", LookParams(sat = 1.05f, r = 0.92f, b = 1.1f)),
+              Look("Fade", LookParams(sat = 0.8f, contrast = 0.85f, bright = 0.08f)),
+              Look("Chrome", LookParams(sat = 1.25f, contrast = 1.2f)),
+              Look("Instant", LookParams(sat = 1.1f, contrast = 0.95f, bright = 0.05f, r = 1.06f, b = 0.92f)),
+              Look("Dramatic", LookParams(sat = 0.85f, contrast = 1.4f, bright = -0.05f)),
+              Look("Mono", LookParams(sat = 0f)),
+              Look("Silver", LookParams(sat = 0f, contrast = 1.1f, bright = 0.06f)),
+              Look("Noir", LookParams(sat = 0f, contrast = 1.4f, bright = -0.06f)),
+              Look("Sepia", LookParams(sat = 0f, r = 1.1f, g = 0.9f, b = 0.65f))
+          )
+
+          // Brush / text colors (system colors, default values from Apple's color table).
+          val Swatches = listOf(
+              Color(255, 56, 60), Color(255, 141, 40), Color(255, 204, 0), Color(52, 199, 89),
+              Color(0, 136, 255), Color(203, 48, 224), Color(0, 0, 0), Color(255, 255, 255)
+          )
+
+          // Overlay coordinates are normalized (0..1) to the final image; sizes are relative to its width.
+          class StrokeData(val color: Int, val width: Float, val alpha: Float) {
+              val points = mutableStateListOf<Offset>()
+          }
+
+          data class StrokeSnap(val color: Int, val width: Float, val alpha: Float, val points: List<Offset>)
+
+          data class TextItem(
+              val text: String,
+              val x: Float,
+              val y: Float,
+              val color: Int,
+              val size: Float,
+              val bold: Boolean,
+              val family: Int
+          )
+
+          data class Snap(
+              val filter: Int,
+              val intensity: Float,
+              val adj: Adjust,
+              val geo: Geometry,
+              val strokes: List<StrokeSnap>,
+              val texts: List<TextItem>
+          )
+
+          fun lerpF(a: Float, b: Float, t: Float): Float = a + (b - a) * t
+
+          class EditorViewModel : ViewModel() {
+              var source by mutableStateOf<Bitmap?>(null)
+                  private set
+              var preview by mutableStateOf<Bitmap?>(null)
+                  private set
+
+              var tool by mutableStateOf(Tool.Filters)
+              var filterIndex by mutableIntStateOf(0)
+              var filterIntensity by mutableFloatStateOf(1f)
+              var adj by mutableStateOf(Adjust())
+              var adjustParam by mutableStateOf(Param.Exposure)
+              var geo by mutableStateOf(Geometry())
+              var comparing by mutableStateOf(false)
+
+              var brushColor by mutableIntStateOf(Swatches[0].toArgb())
+              var brushLevel by mutableFloatStateOf(30f)     // 0..100
+              var brushKind by mutableIntStateOf(0)          // 0 pen, 1 marker
+              val strokes = mutableStateListOf<StrokeData>()
+
+              var textColor by mutableIntStateOf(Swatches[7].toArgb())
+              var textLevel by mutableFloatStateOf(35f)      // 0..100
+              var textFamily by mutableIntStateOf(0)
+              val texts = mutableStateListOf<TextItem>()
+              var selectedText by mutableIntStateOf(-1)
+
+              private val undoStack = mutableStateListOf<Snap>()
+              private val redoStack = mutableStateListOf<Snap>()
+
+              val canUndo: Boolean get() = undoStack.size > 1
+              val canRedo: Boolean get() = redoStack.isNotEmpty()
+              val hasEdits: Boolean get() = undoStack.size > 1
+
+              fun brushWidth(): Float = 0.004f + (brushLevel / 100f) * 0.036f
+              fun textSizeNorm(): Float = 0.03f + (textLevel / 100f) * 0.17f
+
+              fun loadSource(b: Bitmap) {
+                  resetAll()
+                  tool = Tool.Filters
+                  source = b
+                  preview = makeThumb(b, 1600)
+                  undoStack.clear()
+                  redoStack.clear()
+                  undoStack.add(snapshot())
+              }
+
+              fun clear() {
+                  resetAll()
+                  source = null
+                  preview = null
+                  undoStack.clear()
+                  redoStack.clear()
+              }
+
+              private fun resetAll() {
+                  filterIndex = 0
+                  filterIntensity = 1f
+                  adj = Adjust()
+                  adjustParam = Param.Exposure
+                  geo = Geometry()
+                  strokes.clear()
+                  texts.clear()
+                  selectedText = -1
+                  comparing = false
+              }
+
+              // ----- History -----
+              private fun snapshot(): Snap = Snap(
+                  filterIndex, filterIntensity, adj, geo,
+                  strokes.map { StrokeSnap(it.color, it.width, it.alpha, it.points.toList()) },
+                  texts.toList()
+              )
+
+              fun commit() {
+                  val s = snapshot()
+                  if (undoStack.isEmpty() || undoStack[undoStack.lastIndex] != s) {
+                      undoStack.add(s)
+                      redoStack.clear()
+                      if (undoStack.size > 60) undoStack.removeAt(0)
+                  }
+              }
+
+              private fun restore(s: Snap) {
+                  filterIndex = s.filter
+                  filterIntensity = s.intensity
+                  adj = s.adj
+                  geo = s.geo
+                  strokes.clear()
+                  s.strokes.forEach { ss ->
+                      val d = StrokeData(ss.color, ss.width, ss.alpha)
+                      d.points.addAll(ss.points)
+                      strokes.add(d)
+                  }
+                  texts.clear()
+                  texts.addAll(s.texts)
+                  selectedText = -1
+              }
+
+              fun undo() {
+                  if (undoStack.size > 1) {
+                      redoStack.add(undoStack.removeAt(undoStack.lastIndex))
+                      restore(undoStack[undoStack.lastIndex])
+                  }
+              }
+
+              fun redo() {
+                  if (redoStack.isNotEmpty()) {
+                      val s = redoStack.removeAt(redoStack.lastIndex)
+                      undoStack.add(s)
+                      restore(s)
+                  }
+              }
+
+              // ----- Look -----
+              fun colorArray(): FloatArray {
+                  val look = Looks[filterIndex].params
+                  val t = filterIntensity
+                  val mixed = LookParams(
+                      sat = lerpF(1f, look.sat, t),
+                      contrast = lerpF(1f, look.contrast, t),
+                      bright = lerpF(0f, look.bright, t),
+                      r = lerpF(1f, look.r, t),
+                      g = lerpF(1f, look.g, t),
+                      b = lerpF(1f, look.b, t)
+                  )
+                  return buildColorMatrix(mixed, adj)
+              }
+
+              fun selectFilter(i: Int) {
+                  filterIndex = i
+                  commit()
+              }
+
+              // ----- Drawing -----
+              fun beginStroke(x: Float, y: Float) {
+                  val alpha = if (brushKind == 1) 0.45f else 1f
+                  val width = if (brushKind == 1) brushWidth() * 1.8f else brushWidth()
+                  val s = StrokeData(brushColor, width, alpha)
+                  s.points.add(Offset(x, y))
+                  strokes.add(s)
+              }
+
+              fun extendStroke(x: Float, y: Float) {
+                  strokes.lastOrNull()?.points?.add(Offset(x, y))
+              }
+
+              fun undoStroke() {
+                  if (strokes.isNotEmpty()) {
+                      strokes.removeAt(strokes.lastIndex)
+                      commit()
+                  }
+              }
+
+              fun clearStrokes() {
+                  if (strokes.isNotEmpty()) {
+                      strokes.clear()
+                      commit()
+                  }
+              }
+
+              // ----- Text -----
+              fun addText(text: String) {
+                  texts.add(TextItem(text, 0.5f, 0.5f, textColor, textSizeNorm(), true, textFamily))
+                  selectedText = texts.lastIndex
+                  commit()
+              }
+
+              fun updateSelected(transform: (TextItem) -> TextItem) {
+                  val i = selectedText
+                  if (i in texts.indices) texts[i] = transform(texts[i])
+              }
+
+              fun deleteSelected() {
+                  val i = selectedText
+                  if (i in texts.indices) texts.removeAt(i)
+                  selectedText = -1
+                  commit()
+              }
+
+              fun selectTextAt(nx: Float, ny: Float, w: Float, h: Float) {
+                  var best = -1
+                  var bestDist = Float.MAX_VALUE
+                  texts.forEachIndexed { i, t ->
+                      val dx = (t.x - nx) * w
+                      val dy = (t.y - ny) * h
+                      val dist = kotlin.math.hypot(dx, dy)
+                      val radius = max(t.size * w * max(2, t.text.length) * 0.35f, 80f)
+                      if (dist < radius && dist < bestDist) {
+                          best = i
+                          bestDist = dist
+                      }
+                  }
+                  selectedText = best
+                  if (best >= 0) {
+                      textColor = texts[best].color
+                      textLevel = ((texts[best].size - 0.03f) / 0.17f * 100f).coerceIn(0f, 100f)
+                      textFamily = texts[best].family
+                  }
+              }
+
+              fun moveSelectedText(dxNorm: Float, dyNorm: Float) {
+                  updateSelected {
+                      it.copy(
+                          x = (it.x + dxNorm).coerceIn(0f, 1f),
+                          y = (it.y + dyNorm).coerceIn(0f, 1f)
+                      )
+                  }
+              }
+
+              // ----- Export -----
+              fun render(): Bitmap? {
+                  val s = source ?: return null
+                  val base = applyGeometry(s, geo)
+                  return renderFinal(base, colorArray(), adj.vignette, strokes.toList(), texts.toList())
+              }
+          }
+          SOFT_EOF_7F3A
+          mkdir -p "app/src/main/java/com/softeditor/app"
+          cat > "app/src/main/java/com/softeditor/app/Render.kt" <<'SOFT_EOF_7F3A'
+          package com.softeditor.app
+
+          import android.content.ContentValues
+          import android.content.Context
+          import android.graphics.Bitmap
+          import android.graphics.BitmapFactory
+          import android.graphics.Canvas
+          import android.graphics.ColorMatrix as AColorMatrix
+          import android.graphics.ColorMatrixColorFilter
+          import android.graphics.Matrix
+          import android.graphics.Paint
+          import android.graphics.Path
+          import android.graphics.RadialGradient
+          import android.graphics.Shader
+          import android.graphics.Typeface
+          import android.net.Uri
+          import android.os.Build
+          import android.provider.MediaStore
+          import androidx.core.content.FileProvider
+          import androidx.exifinterface.media.ExifInterface
+          import java.io.File
+          import java.io.FileOutputStream
+          import kotlin.math.abs
+          import kotlin.math.cos
+          import kotlin.math.hypot
+          import kotlin.math.min
+          import kotlin.math.sin
+          import kotlin.math.max
+          import kotlin.math.pow
+          import kotlin.math.roundToInt
+
+          // ---------- Loading ----------
+
+          fun loadBitmap(ctx: Context, uri: Uri, maxEdge: Int = 3000): Bitmap? {
+              val cr = ctx.contentResolver
+              val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+              cr.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+              if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+              var sample = 1
+              while (max(bounds.outWidth, bounds.outHeight) / sample > maxEdge) sample *= 2
+
+              val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+              val raw = cr.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) } ?: return null
+
+              val orientation = try {
+                  cr.openInputStream(uri)?.use {
+                      ExifInterface(it).getAttributeInt(
+                          ExifInterface.TAG_ORIENTATION,
+                          ExifInterface.ORIENTATION_NORMAL
+                      )
+                  } ?: ExifInterface.ORIENTATION_NORMAL
+              } catch (e: Exception) {
+                  ExifInterface.ORIENTATION_NORMAL
+              }
+
+              val m = Matrix()
+              when (orientation) {
+                  ExifInterface.ORIENTATION_ROTATE_90 -> m.postRotate(90f)
+                  ExifInterface.ORIENTATION_ROTATE_180 -> m.postRotate(180f)
+                  ExifInterface.ORIENTATION_ROTATE_270 -> m.postRotate(270f)
+                  ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> m.postScale(-1f, 1f)
+                  ExifInterface.ORIENTATION_FLIP_VERTICAL -> m.postScale(1f, -1f)
+                  ExifInterface.ORIENTATION_TRANSPOSE -> {
+                      m.postRotate(90f)
+                      m.postScale(-1f, 1f)
+                  }
+                  ExifInterface.ORIENTATION_TRANSVERSE -> {
+                      m.postRotate(270f)
+                      m.postScale(-1f, 1f)
+                  }
+                  else -> return raw
+              }
+              return Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, m, true)
+          }
+
+          fun makeThumb(src: Bitmap, edge: Int): Bitmap {
+              val scale = edge.toFloat() / max(src.width, src.height)
+              if (scale >= 1f) return src
+              val w = max(1, (src.width * scale).roundToInt())
+              val h = max(1, (src.height * scale).roundToInt())
+              return Bitmap.createScaledBitmap(src, w, h, true)
+          }
+
+          // ---------- Geometry (rotate / flip / crop) ----------
+
+          fun applyGeometry(src: Bitmap, g: Geometry): Bitmap {
+              var bmp = src
+              val turns = ((g.turns % 4) + 4) % 4
+              if (turns != 0 || g.flipH || g.flipV) {
+                  val m = Matrix()
+                  m.postRotate(turns * 90f)
+                  if (g.flipH) m.postScale(-1f, 1f)
+                  if (g.flipV) m.postScale(1f, -1f)
+                  bmp = Bitmap.createBitmap(src, 0, 0, src.width, src.height, m, true)
+              }
+              val needsCrop = g.angle != 0f || g.aspect.ratio != null
+              if (needsCrop) {
+                  val w = bmp.width.toFloat()
+                  val h = bmp.height.toFloat()
+                  val r = g.aspect.ratio ?: (w / h)
+                  val th = Math.toRadians(abs(g.angle).toDouble())
+                  val c = cos(th).toFloat()
+                  val s = sin(th).toFloat()
+                  // Largest axis-aligned rectangle with ratio r that fits inside the rotated image.
+                  var cw = min(w / (c + s / r), h / (s + c / r))
+                  if (g.angle != 0f) cw *= 0.992f
+                  val ch = cw / r
+                  val ow = max(1, cw.roundToInt())
+                  val oh = max(1, ch.roundToInt())
+                  val out = Bitmap.createBitmap(ow, oh, Bitmap.Config.ARGB_8888)
+                  val cv = Canvas(out)
+                  cv.translate(ow / 2f, oh / 2f)
+                  cv.rotate(g.angle)
+                  cv.translate(-w / 2f, -h / 2f)
+                  cv.drawBitmap(bmp, 0f, 0f, Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))
+                  bmp = out
+              }
+              return bmp
+          }
+
+          // ---------- Color pipeline ----------
+
+          private fun scaleOffset(r: Float, g: Float, b: Float, offset: Float): AColorMatrix {
+              return AColorMatrix(
+                  floatArrayOf(
+                      r, 0f, 0f, 0f, offset,
+                      0f, g, 0f, 0f, offset,
+                      0f, 0f, b, 0f, offset,
+                      0f, 0f, 0f, 1f, 0f
+                  )
+              )
+          }
+
+          private fun contrastMatrix(c: Float): AColorMatrix = scaleOffset(c, c, c, 128f * (1f - c))
+
+          private fun saturationMatrix(s: Float): AColorMatrix {
+              val m = AColorMatrix()
+              m.setSaturation(s)
+              return m
+          }
+
+          fun buildColorMatrix(look: LookParams, a: Adjust): FloatArray {
+              val cm = AColorMatrix()
+              // Filter
+              cm.postConcat(saturationMatrix(look.sat))
+              cm.postConcat(scaleOffset(look.r, look.g, look.b, 0f))
+              cm.postConcat(contrastMatrix(look.contrast))
+              cm.postConcat(scaleOffset(1f, 1f, 1f, 255f * look.bright))
+              // Adjustments
+              val e = 2f.pow(a.exposure)
+              cm.postConcat(scaleOffset(e, e, e, 0f))
+              cm.postConcat(scaleOffset(1f, 1f, 1f, 255f * a.brightness * 0.4f))
+              cm.postConcat(contrastMatrix(1f + a.contrast * 0.6f))
+              val fd = 1f - 0.25f * a.fade
+              cm.postConcat(scaleOffset(fd, fd, fd, 255f * 0.1f * a.fade))
+              cm.postConcat(saturationMatrix((1f + a.saturation).coerceAtLeast(0f)))
+              cm.postConcat(scaleOffset(1f + 0.25f * a.warmth, 1f, 1f - 0.25f * a.warmth, 0f))
+              cm.postConcat(scaleOffset(1f + 0.08f * a.tint, 1f - 0.2f * a.tint, 1f + 0.08f * a.tint, 0f))
+              return cm.array.copyOf()
+          }
+
+          // ---------- Final render (full resolution) ----------
+
+          fun renderFinal(
+              base: Bitmap,
+              colors: FloatArray,
+              vignette: Float,
+              strokes: List<StrokeData>,
+              texts: List<TextItem>
+          ): Bitmap {
+              val w = base.width.toFloat()
+              val h = base.height.toFloat()
+              val out = Bitmap.createBitmap(base.width, base.height, Bitmap.Config.ARGB_8888)
+              val c = Canvas(out)
+
+              val photoPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
+              photoPaint.colorFilter = ColorMatrixColorFilter(AColorMatrix(colors))
+              c.drawBitmap(base, 0f, 0f, photoPaint)
+
+              if (vignette > 0f) {
+                  val alpha = (0.75f * vignette * 255f).roundToInt().coerceIn(0, 255)
+                  val shader = RadialGradient(
+                      w / 2f, h / 2f, hypot(w, h) / 2f,
+                      intArrayOf(0x00000000, 0x00000000, alpha shl 24),
+                      floatArrayOf(0f, 0.55f, 1f),
+                      Shader.TileMode.CLAMP
+                  )
+                  val vp = Paint(Paint.ANTI_ALIAS_FLAG)
+                  vp.shader = shader
+                  c.drawRect(0f, 0f, w, h, vp)
+              }
+
+              for (s in strokes) {
+                  val pts = s.points
+                  if (pts.isEmpty()) continue
+                  val sp = Paint(Paint.ANTI_ALIAS_FLAG)
+                  sp.style = Paint.Style.STROKE
+                  sp.strokeCap = Paint.Cap.ROUND
+                  sp.strokeJoin = Paint.Join.ROUND
+                  sp.color = s.color
+                  sp.alpha = (s.alpha * 255f).roundToInt().coerceIn(0, 255)
+                  sp.strokeWidth = s.width * w
+                  val path = Path()
+                  path.moveTo(pts[0].x * w, pts[0].y * h)
+                  if (pts.size == 1) path.lineTo(pts[0].x * w + 0.1f, pts[0].y * h)
+                  for (i in 1 until pts.size) path.lineTo(pts[i].x * w, pts[i].y * h)
+                  c.drawPath(path, sp)
+              }
+
+              for (t in texts) {
+                  val tp = Paint(Paint.ANTI_ALIAS_FLAG)
+                  tp.color = t.color
+                  tp.textSize = t.size * w
+                  tp.textAlign = Paint.Align.CENTER
+                  val face = when (t.family) {
+                      1 -> Typeface.SERIF
+                      2 -> Typeface.MONOSPACE
+                      else -> Typeface.SANS_SERIF
+                  }
+                  tp.typeface = Typeface.create(face, if (t.bold) Typeface.BOLD else Typeface.NORMAL)
+                  val fm = tp.fontMetrics
+                  val baseline = t.y * h - (fm.ascent + fm.descent) / 2f
+                  c.drawText(t.text, t.x * w, baseline, tp)
+              }
+              return out
+          }
+
+          // ---------- Saving / sharing ----------
+
+          fun saveToGallery(ctx: Context, bmp: Bitmap, png: Boolean, quality: Int): Boolean {
+              return try {
+                  val name = "SoftEditor_" + System.currentTimeMillis() + (if (png) ".png" else ".jpg")
+                  val values = ContentValues().apply {
+                      put(MediaStore.Images.Media.DISPLAY_NAME, name)
+                      put(MediaStore.Images.Media.MIME_TYPE, if (png) "image/png" else "image/jpeg")
+                      if (Build.VERSION.SDK_INT >= 29) {
+                          put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Soft editor")
+                          put(MediaStore.Images.Media.IS_PENDING, 1)
+                      }
+                  }
+                  val resolver = ctx.contentResolver
+                  val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return false
+                  resolver.openOutputStream(uri)?.use {
+                      if (png) bmp.compress(Bitmap.CompressFormat.PNG, 100, it)
+                      else bmp.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(60, 100), it)
+                  }
+                  if (Build.VERSION.SDK_INT >= 29) {
+                      val done = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
+                      resolver.update(uri, done, null, null)
+                  }
+                  true
+              } catch (e: Exception) {
+                  false
+              }
+          }
+
+          fun writeShareFile(ctx: Context, bmp: Bitmap): Uri {
+              val dir = File(ctx.cacheDir, "shared")
+              dir.mkdirs()
+              dir.listFiles()?.forEach { it.delete() }
+              val f = File(dir, "SoftEditor_" + System.currentTimeMillis() + ".jpg")
+              FileOutputStream(f).use { bmp.compress(Bitmap.CompressFormat.JPEG, 95, it) }
+              return FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", f)
+          }
+
+          // ---------- Histogram ----------
+
+          // 64-bin RGB histogram of a small bitmap after applying the 4x5 color matrix.
+          fun computeHistogram(small: Bitmap, m: FloatArray): Array<IntArray> {
+              val w = small.width
+              val h = small.height
+              val px = IntArray(w * h)
+              small.getPixels(px, 0, w, 0, 0, w, h)
+              val hist = Array(3) { IntArray(64) }
+              for (p in px) {
+                  val r = (p shr 16) and 255
+                  val g = (p shr 8) and 255
+                  val b = p and 255
+                  val nr = (m[0] * r + m[1] * g + m[2] * b + m[4]).coerceIn(0f, 255f)
+                  val ng = (m[5] * r + m[6] * g + m[7] * b + m[9]).coerceIn(0f, 255f)
+                  val nb = (m[10] * r + m[11] * g + m[12] * b + m[14]).coerceIn(0f, 255f)
+                  hist[0][(nr * 63f / 255f).toInt()]++
+                  hist[1][(ng * 63f / 255f).toInt()]++
+                  hist[2][(nb * 63f / 255f).toInt()]++
+              }
+              return hist
+          }
+          SOFT_EOF_7F3A
+          mkdir -p "app/src/main/java/com/softeditor/app"
+          cat > "app/src/main/java/com/softeditor/app/Settings.kt" <<'SOFT_EOF_7F3A'
+          package com.softeditor.app
+
+          import android.content.Context
+          import android.provider.Settings
+          import androidx.activity.compose.BackHandler
+          import androidx.compose.foundation.background
+          import androidx.compose.foundation.gestures.detectTapGestures
+          import androidx.compose.foundation.layout.Arrangement
+          import androidx.compose.foundation.layout.Box
+          import androidx.compose.foundation.layout.Column
+          import androidx.compose.foundation.layout.Row
+          import androidx.compose.foundation.layout.Spacer
+          import androidx.compose.foundation.layout.fillMaxHeight
+          import androidx.compose.foundation.layout.fillMaxSize
+          import androidx.compose.foundation.layout.fillMaxWidth
+          import androidx.compose.foundation.layout.heightIn
+          import androidx.compose.foundation.layout.height
+          import androidx.compose.foundation.layout.navigationBarsPadding
+          import androidx.compose.foundation.layout.padding
+          import androidx.compose.foundation.layout.width
+          import androidx.compose.foundation.rememberScrollState
+          import androidx.compose.foundation.shape.RoundedCornerShape
+          import androidx.compose.foundation.verticalScroll
+          import androidx.compose.runtime.Composable
+          import androidx.compose.runtime.getValue
+          import androidx.compose.runtime.mutableFloatStateOf
+          import androidx.compose.runtime.mutableIntStateOf
+          import androidx.compose.runtime.mutableStateOf
+          import androidx.compose.runtime.setValue
+          import androidx.compose.ui.Alignment
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.draw.clip
+          import androidx.compose.ui.graphics.Color
+          import androidx.compose.ui.input.pointer.pointerInput
+          import androidx.compose.ui.unit.dp
+          import kotlin.math.roundToInt
+
+          class AppSettings(ctx: Context) {
+              private val prefs = ctx.applicationContext.getSharedPreferences("soft_editor_settings", Context.MODE_PRIVATE)
+
+              var themeMode by mutableIntStateOf(prefs.getInt("theme", 2))      // 0 auto, 1 light, 2 dark
+              var accentIndex by mutableIntStateOf(prefs.getInt("accent", 0))
+              var glass by mutableFloatStateOf(prefs.getFloat("glass", 0.5f))
+              var haptics by mutableStateOf(prefs.getBoolean("haptics", true))
+              var parallax by mutableStateOf(prefs.getBoolean("parallax", true))
+              var ambient by mutableStateOf(prefs.getBoolean("ambient", true))
+              var histogram by mutableStateOf(prefs.getBoolean("histogram", false))
+              var grid by mutableStateOf(prefs.getBoolean("grid", true))
+              var png by mutableStateOf(prefs.getBoolean("png", false))
+              var quality by mutableIntStateOf(prefs.getInt("quality", 95))
+
+              fun save() {
+                  prefs.edit()
+                      .putInt("theme", themeMode)
+                      .putInt("accent", accentIndex)
+                      .putFloat("glass", glass)
+                      .putBoolean("haptics", haptics)
+                      .putBoolean("parallax", parallax)
+                      .putBoolean("ambient", ambient)
+                      .putBoolean("histogram", histogram)
+                      .putBoolean("grid", grid)
+                      .putBoolean("png", png)
+                      .putInt("quality", quality)
+                      .apply()
+              }
+
+              fun update(block: AppSettings.() -> Unit) {
+                  this.block()
+                  save()
+              }
+          }
+
+          // True when the person has turned system animations off (Android's counterpart of Reduce Motion).
+          fun systemReducesMotion(ctx: Context): Boolean {
+              return try {
+                  Settings.Global.getFloat(ctx.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+              } catch (e: Exception) {
+                  false
+              }
+          }
+
+          @Composable
+          private fun GroupTitle(text: String) {
+              val p = LocalPalette.current
+              Box(Modifier.padding(start = 16.dp, top = 20.dp, bottom = 6.dp)) {
+                  Txt(text.uppercase(), T.footnote, p.secondary)
+              }
+          }
+
+          @Composable
+          private fun Group(content: @Composable () -> Unit) {
+              val p = LocalPalette.current
+              Column(
+                  Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(p.surface)
+              ) { content() }
+          }
+
+          @Composable
+          private fun Divider() {
+              val p = LocalPalette.current
+              Box(Modifier.padding(start = 16.dp).fillMaxWidth().height(androidx.compose.ui.unit.Dp.Hairline).background(p.separator))
+          }
+
+          @Composable
+          private fun SwitchRow(title: String, subtitle: String?, checked: Boolean, onChange: (Boolean) -> Unit) {
+              val p = LocalPalette.current
+              Row(
+                  Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 8.dp),
+                  verticalAlignment = Alignment.CenterVertically
+              ) {
+                  Column(Modifier.weight(1f)) {
+                      Txt(title, T.body, p.label)
+                      if (subtitle != null) Txt(subtitle, T.footnote, p.secondary)
+                  }
+                  Spacer(Modifier.width(12.dp))
+                  SoftSwitch(checked, title, onChange)
+              }
+          }
+
+          @Composable
+          fun SettingsSheet(settings: AppSettings, onClose: () -> Unit) {
+              val p = LocalPalette.current
+              BackHandler { onClose() }
+              Box(
+                  Modifier
+                      .fillMaxSize()
+                      .background(Color.Black.copy(alpha = 0.45f))
+                      .pointerInput(Unit) { detectTapGestures { onClose() } }
+              ) {
+                  Column(
+                      Modifier
+                          .align(Alignment.BottomCenter)
+                          .fillMaxWidth()
+                          .fillMaxHeight(0.9f)
+                          .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                          .background(p.background)
+                          .pointerInput(Unit) { detectTapGestures { } }
+                  ) {
+                      Row(
+                          Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 8.dp),
+                          verticalAlignment = Alignment.CenterVertically
+                      ) {
+                          Txt(S.settings, T.title2, p.label, Modifier.weight(1f))
+                          PrimaryPill(S.done, action = onClose)
+                      }
+                      Column(
+                          Modifier
+                              .weight(1f)
+                              .verticalScroll(rememberScrollState())
+                              .padding(horizontal = 16.dp)
+                              .navigationBarsPadding()
+                              .padding(bottom = 24.dp)
+                      ) {
+                          GroupTitle("Appearance")
+                          Group {
+                              Box(Modifier.padding(16.dp)) {
+                                  Segmented(listOf("Auto", "Light", "Dark"), settings.themeMode) { i ->
+                                      settings.update { themeMode = i }
+                                  }
+                              }
+                              Divider()
+                              Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                                  Txt("Accent color", T.body, p.label)
+                                  Spacer(Modifier.height(4.dp))
+                                  Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                      AccentChoices.forEachIndexed { i, a ->
+                                          ColorSwatch(a.color, a.name, settings.accentIndex == i) {
+                                              settings.update { accentIndex = i }
+                                          }
+                                      }
+                                  }
+                              }
+                              Divider()
+                              Box(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                                  IosSlider(
+                                      "Glass intensity", settings.glass,
+                                      { v -> settings.glass = v },
+                                      range = 0f..1f, bipolar = false, default = 0.5f,
+                                      onFinished = { settings.save() }
+                                  )
+                              }
+                          }
+
+                          GroupTitle("Feel")
+                          Group {
+                              SwitchRow("Haptic feedback", "Ticks while you drag rulers and pick tools", settings.haptics) {
+                                  settings.update { haptics = it }
+                              }
+                              Divider()
+                              SwitchRow("Parallax", "Glass reflections follow your phone\u2019s tilt", settings.parallax) {
+                                  settings.update { parallax = it }
+                              }
+                              Divider()
+                              SwitchRow("Ambient background", "A soft glow built from your photo", settings.ambient) {
+                                  settings.update { ambient = it }
+                              }
+                          }
+
+                          GroupTitle("Editor")
+                          Group {
+                              SwitchRow("Histogram", null, settings.histogram) { settings.update { histogram = it } }
+                              Divider()
+                              SwitchRow("Grid while cropping", null, settings.grid) { settings.update { grid = it } }
+                          }
+
+                          GroupTitle("Export")
+                          Group {
+                              Box(Modifier.padding(16.dp)) {
+                                  Segmented(listOf("JPEG", "PNG"), if (settings.png) 1 else 0) { i ->
+                                      settings.update { png = (i == 1) }
+                                  }
+                              }
+                              if (!settings.png) {
+                                  Divider()
+                                  Box(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                                      IosSlider(
+                                          "JPEG quality", settings.quality.toFloat(),
+                                          { v -> settings.quality = v.roundToInt() },
+                                          range = 70f..100f, bipolar = false, default = 95f,
+                                          display = { it.roundToInt().toString() },
+                                          onFinished = { settings.save() }
+                                      )
+                                  }
+                              }
+                          }
+
+                          GroupTitle("About")
+                          Group {
+                              Row(Modifier.fillMaxWidth().padding(16.dp)) {
+                                  Txt("Soft editor", T.body, p.label, Modifier.weight(1f))
+                                  Txt("1.0.0", T.body, p.secondary)
+                              }
+                          }
+                      }
+                  }
+              }
+          }
+          SOFT_EOF_7F3A
+          mkdir -p "app/src/main/java/com/softeditor/app"
+          cat > "app/src/main/java/com/softeditor/app/Theme.kt" <<'SOFT_EOF_7F3A'
+          package com.softeditor.app
+
+          import android.app.Activity
+          import androidx.compose.foundation.isSystemInDarkTheme
+          import androidx.compose.runtime.Composable
+          import androidx.compose.runtime.CompositionLocalProvider
+          import androidx.compose.runtime.SideEffect
+          import androidx.compose.runtime.remember
+          import androidx.compose.runtime.staticCompositionLocalOf
+          import androidx.compose.ui.graphics.Color
+          import androidx.compose.ui.graphics.lerp
+          import androidx.compose.ui.graphics.luminance
+          import androidx.compose.ui.platform.LocalView
+          import androidx.compose.ui.text.TextStyle
+          import androidx.compose.ui.text.font.FontWeight
+          import androidx.compose.ui.unit.sp
+          import androidx.core.view.WindowCompat
+          import kotlin.math.max
+          import kotlin.math.min
+
+          class AccentChoice(val name: String, val color: Color)
+
+          // System colors from Apple's color table (default values). Blue uses the higher-contrast shade.
+          val AccentChoices = listOf(
+              AccentChoice("Blue", Color(30, 110, 244)),
+              AccentChoice("Orange", Color(255, 141, 40)),
+              AccentChoice("Green", Color(52, 199, 89)),
+              AccentChoice("Red", Color(255, 56, 60)),
+              AccentChoice("Purple", Color(203, 48, 224)),
+              AccentChoice("Yellow", Color(255, 204, 0))
+          )
+
+          class Palette(
+              val dark: Boolean,
+              val background: Color,
+              val surface: Color,
+              val fill: Color,
+              val separator: Color,
+              val label: Color,
+              val secondary: Color,
+              val tertiary: Color,
+              val accent: Color,        // for icons and text (contrast-adjusted)
+              val accentFill: Color,    // for filled backgrounds
+              val onAccentFill: Color,  // label on accentFill
+              val destructive: Color,
+              val glassFill: Color
+          )
+
+          fun contrastRatio(a: Color, b: Color): Float {
+              val l1 = a.luminance()
+              val l2 = b.luminance()
+              return (max(l1, l2) + 0.05f) / (min(l1, l2) + 0.05f)
+          }
+
+          fun buildPalette(dark: Boolean, accentBase: Color, glass: Float): Palette {
+              val surface = if (dark) Color(28, 28, 30) else Color(255, 255, 255)
+
+              // Accent used for text/icons: keep >= 4.5:1 against its surface.
+              var text = accentBase
+              var i = 0
+              if (dark) {
+                  while (contrastRatio(text, surface) < 4.5f && i < 14) {
+                      text = lerp(text, Color.White, 0.12f)
+                      i++
+                  }
+              } else {
+                  while (contrastRatio(text, surface) < 4.5f && i < 24) {
+                      text = lerp(text, Color.Black, 0.1f)
+                      i++
+                  }
+              }
+
+              // Accent used as a fill: pick a readable label color.
+              var fill = accentBase
+              var onFill = Color.White
+              if (contrastRatio(Color.White, fill) >= 4.5f) {
+                  onFill = Color.White
+              } else if (contrastRatio(Color.Black, fill) >= 7f) {
+                  onFill = Color.Black
+              } else {
+                  var j = 0
+                  while (contrastRatio(Color.White, fill) < 4.5f && j < 24) {
+                      fill = lerp(fill, Color.Black, 0.06f)
+                      j++
+                  }
+                  onFill = Color.White
+              }
+
+              return Palette(
+                  dark = dark,
+                  background = if (dark) Color(0, 0, 0) else Color(242, 242, 247),
+                  surface = surface,
+                  fill = if (dark) Color(44, 44, 46) else Color(229, 229, 234),
+                  separator = if (dark) Color(58, 58, 60) else Color(209, 209, 214),
+                  label = if (dark) Color(255, 255, 255) else Color(0, 0, 0),
+                  secondary = if (dark) Color(174, 174, 178) else Color(108, 108, 112),
+                  tertiary = Color(142, 142, 147),
+                  accent = text,
+                  accentFill = fill,
+                  onAccentFill = onFill,
+                  destructive = if (dark) Color(255, 66, 69) else Color(233, 21, 45),
+                  glassFill = if (dark) Color.White.copy(alpha = 0.07f + 0.13f * glass)
+                  else Color.White.copy(alpha = 0.45f + 0.35f * glass)
+              )
+          }
+
+          val LocalPalette = staticCompositionLocalOf { buildPalette(true, Color(30, 110, 244), 0.5f) }
+          val LocalSettings = staticCompositionLocalOf<AppSettings> { error("AppSettings not provided") }
+
+          @Composable
+          fun SoftTheme(settings: AppSettings, content: @Composable () -> Unit) {
+              val system = isSystemInDarkTheme()
+              val dark = when (settings.themeMode) {
+                  1 -> false
+                  2 -> true
+                  else -> system
+              }
+              val accent = AccentChoices[settings.accentIndex.coerceIn(0, AccentChoices.lastIndex)].color
+              val palette = remember(dark, accent, settings.glass) { buildPalette(dark, accent, settings.glass) }
+
+              val view = LocalView.current
+              if (!view.isInEditMode) {
+                  SideEffect {
+                      val window = (view.context as? Activity)?.window
+                      if (window != null) {
+                          val c = WindowCompat.getInsetsController(window, view)
+                          c.isAppearanceLightStatusBars = !dark
+                          c.isAppearanceLightNavigationBars = !dark
+                      }
+                  }
+              }
+              CompositionLocalProvider(
+                  LocalPalette provides palette,
+                  LocalSettings provides settings,
+                  content = content
+              )
+          }
+
+          // Text styles: sizes / leading / tracking from the iOS "Large (default)" Dynamic Type table and
+          // the SF Pro tracking table (Apple HIG Typography). Sizes are in sp so they follow the system font size.
+          object T {
+              val largeTitle = TextStyle(fontSize = 34.sp, lineHeight = 41.sp, letterSpacing = 0.40.sp, fontWeight = FontWeight.Bold)
+              val title1 = TextStyle(fontSize = 28.sp, lineHeight = 34.sp, letterSpacing = 0.38.sp, fontWeight = FontWeight.Bold)
+              val title2 = TextStyle(fontSize = 22.sp, lineHeight = 28.sp, letterSpacing = (-0.26).sp, fontWeight = FontWeight.Bold)
+              val headline = TextStyle(fontSize = 17.sp, lineHeight = 22.sp, letterSpacing = (-0.43).sp, fontWeight = FontWeight.SemiBold)
+              val body = TextStyle(fontSize = 17.sp, lineHeight = 22.sp, letterSpacing = (-0.43).sp, fontWeight = FontWeight.Normal)
+              val callout = TextStyle(fontSize = 16.sp, lineHeight = 21.sp, letterSpacing = (-0.31).sp, fontWeight = FontWeight.Normal)
+              val subhead = TextStyle(fontSize = 15.sp, lineHeight = 20.sp, letterSpacing = (-0.23).sp, fontWeight = FontWeight.Normal)
+              val footnote = TextStyle(fontSize = 13.sp, lineHeight = 18.sp, letterSpacing = (-0.08).sp, fontWeight = FontWeight.Normal)
+              val caption1 = TextStyle(fontSize = 12.sp, lineHeight = 16.sp, letterSpacing = 0.sp, fontWeight = FontWeight.Normal)
+          }
+
+          fun TextStyle.tnum(): TextStyle = this.copy(fontFeatureSettings = "tnum")
+          fun TextStyle.semibold(): TextStyle = this.copy(fontWeight = FontWeight.SemiBold)
+
+          object S {
+              const val appName = "Soft editor"
+              const val startSubtitle = "Edit your photos with professional tools."
+              const val choosePhoto = "Choose Photo"
+              const val close = "Close"
+              const val save = "Save"
+              const val share = "Share"
+              const val settings = "Settings"
+              const val compare = "Hold to compare with original"
+              const val photo = "Photo being edited"
+              const val saved = "Saved to Photos"
+              const val saveFailed = "Couldn\u2019t save the photo"
+              const val loadFailed = "Couldn\u2019t open this photo"
+              const val permissionDenied = "Storage permission is needed to save"
+              const val discardTitle = "Discard Edits?"
+              const val discardMessage = "Your changes to this photo will be lost."
+              const val discard = "Discard"
+              const val cancel = "Cancel"
+              const val done = "Done"
+              const val intensity = "Intensity"
+              const val reset = "Reset"
+              const val undo = "Undo"
+              const val redo = "Redo"
+              const val straighten = "Straighten"
+              const val brushSize = "Brush Size"
+              const val textSize = "Text Size"
+              const val clearAll = "Clear All"
+              const val addText = "Add Text"
+              const val editText = "Edit Text"
+              const val deleteText = "Delete Text"
+              const val bold = "Bold"
+              const val textDialogTitle = "Text"
+              const val defaultText = "Text"
+              const val rotateLeft = "Rotate Left"
+              const val rotateRight = "Rotate Right"
+              const val flipH = "Flip Horizontal"
+              const val flipV = "Flip Vertical"
+              const val histogram = "Histogram"
+              const val tabFilters = "Filters"
+              const val tabAdjust = "Adjust"
+              const val tabCrop = "Crop"
+              const val tabDraw = "Draw"
+              const val tabText = "Text"
+              val colorNames = listOf("Red", "Orange", "Yellow", "Green", "Blue", "Purple", "Black", "White")
+          }
+          SOFT_EOF_7F3A
+          mkdir -p "app/src/main/java/com/softeditor/app"
+          cat > "app/src/main/java/com/softeditor/app/Tilt.kt" <<'SOFT_EOF_7F3A'
+          package com.softeditor.app
+
+          import android.content.Context
+          import android.hardware.Sensor
+          import android.hardware.SensorEvent
+          import android.hardware.SensorEventListener
+          import android.hardware.SensorManager
+          import androidx.compose.runtime.Composable
+          import androidx.compose.runtime.DisposableEffect
+          import androidx.compose.runtime.State
+          import androidx.compose.runtime.mutableStateOf
+          import androidx.compose.runtime.remember
+          import androidx.compose.ui.geometry.Offset
+          import androidx.compose.ui.platform.LocalContext
+          import kotlin.math.abs
+
+          // Device tilt in -1..1 on both axes, smoothed. Read it only inside draw / graphicsLayer lambdas
+          // so that updates redraw instead of recomposing. Off when the person disables parallax or
+          // when system animations are turned off.
+          @Composable
+          fun rememberTilt(enabled: Boolean): State<Offset> {
+              val ctx = LocalContext.current
+              val state = remember { mutableStateOf(Offset.Zero) }
+              DisposableEffect(enabled) {
+                  if (!enabled || systemReducesMotion(ctx)) {
+                      state.value = Offset.Zero
+                      onDispose { }
+                  } else {
+                      val sm = ctx.getSystemService(Context.SENSOR_SERVICE) as SensorManager
+                      val sensor = sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+                      var fx = 0f
+                      var fy = 0f
+                      val listener = object : SensorEventListener {
+                          override fun onSensorChanged(e: SensorEvent) {
+                              val nx = (-e.values[0] / 9.81f).coerceIn(-1f, 1f)
+                              val ny = ((e.values[2] / 9.81f) - 0.35f).coerceIn(-1f, 1f)
+                              fx += (nx - fx) * 0.08f
+                              fy += (ny - fy) * 0.08f
+                              val cur = state.value
+                              if (abs(fx - cur.x) > 0.003f || abs(fy - cur.y) > 0.003f) {
+                                  state.value = Offset(fx, fy)
+                              }
+                          }
+
+                          override fun onAccuracyChanged(s: Sensor?, accuracy: Int) {}
+                      }
+                      if (sensor != null) sm.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_GAME)
+                      onDispose { sm.unregisterListener(listener) }
+                  }
+              }
+              return state
+          }
+          SOFT_EOF_7F3A
+          mkdir -p "app/src/main/res/drawable"
+          cat > "app/src/main/res/drawable/ic_launcher_foreground.xml" <<'SOFT_EOF_7F3A'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              xmlns:aapt="http://schemas.android.com/aapt"
+              android:width="108dp"
+              android:height="108dp"
+              android:viewportWidth="108"
+              android:viewportHeight="108">
+              <path android:pathData="M31,54 a23,23 0 1,0 46,0 a23,23 0 1,0 -46,0 z">
+                  <aapt:attr name="android:fillColor">
+                      <gradient
+                          android:type="linear"
+                          android:startX="54"
+                          android:startY="31"
+                          android:endX="54"
+                          android:endY="77">
+                          <item android:offset="0" android:color="#0F5EEF" />
+                          <item android:offset="1" android:color="#0C54E7" />
+                      </gradient>
+                  </aapt:attr>
+              </path>
+          </vector>
+          SOFT_EOF_7F3A
+          mkdir -p "app/src/main/res/drawable"
+          cat > "app/src/main/res/drawable/ic_launcher_monochrome.xml" <<'SOFT_EOF_7F3A'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp"
+              android:height="108dp"
+              android:viewportWidth="108"
+              android:viewportHeight="108">
+              <path
+                  android:fillColor="#000000"
+                  android:pathData="M31,54 a23,23 0 1,0 46,0 a23,23 0 1,0 -46,0 z" />
+          </vector>
+          SOFT_EOF_7F3A
+          mkdir -p "app/src/main/res/mipmap-anydpi-v26"
+          cat > "app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml" <<'SOFT_EOF_7F3A'
+          <?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@color/ic_launcher_background" />
+              <foreground android:drawable="@drawable/ic_launcher_foreground" />
+              <monochrome android:drawable="@drawable/ic_launcher_monochrome" />
+          </adaptive-icon>
+          SOFT_EOF_7F3A
+          mkdir -p "app/src/main/res/mipmap-anydpi-v26"
+          cat > "app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml" <<'SOFT_EOF_7F3A'
+          <?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@color/ic_launcher_background" />
+              <foreground android:drawable="@drawable/ic_launcher_foreground" />
+              <monochrome android:drawable="@drawable/ic_launcher_monochrome" />
+          </adaptive-icon>
+          SOFT_EOF_7F3A
+          mkdir -p "app/src/main/res/values-night"
+          cat > "app/src/main/res/values-night/colors.xml" <<'SOFT_EOF_7F3A'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="window_bg">#000000</color>
+          </resources>
+          SOFT_EOF_7F3A
+          mkdir -p "app/src/main/res/values-night"
+          cat > "app/src/main/res/values-night/themes.xml" <<'SOFT_EOF_7F3A'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <style name="Theme.SoftEditor" parent="android:Theme.Material.NoActionBar">
+                  <item name="android:windowBackground">@color/window_bg</item>
+              </style>
+          </resources>
+          SOFT_EOF_7F3A
+          mkdir -p "app/src/main/res/values"
+          cat > "app/src/main/res/values/colors.xml" <<'SOFT_EOF_7F3A'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="window_bg">#F2F2F7</color>
+              <color name="ic_launcher_background">#FAFAFA</color>
+          </resources>
+          SOFT_EOF_7F3A
+          mkdir -p "app/src/main/res/values"
+          cat > "app/src/main/res/values/strings.xml" <<'SOFT_EOF_7F3A'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="app_name">Soft editor</string>
+          </resources>
+          SOFT_EOF_7F3A
+          mkdir -p "app/src/main/res/values"
+          cat > "app/src/main/res/values/themes.xml" <<'SOFT_EOF_7F3A'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <style name="Theme.SoftEditor" parent="android:Theme.Material.Light.NoActionBar">
+                  <item name="android:windowBackground">@color/window_bg</item>
+              </style>
+          </resources>
+          SOFT_EOF_7F3A
+          mkdir -p "app/src/main/res/xml"
+          cat > "app/src/main/res/xml/file_paths.xml" <<'SOFT_EOF_7F3A'
+          <?xml version="1.0" encoding="utf-8"?>
+          <paths>
+              <cache-path name="shared" path="shared/" />
+          </paths>
+          SOFT_EOF_7F3A
+          cat > "build.gradle.kts" <<'SOFT_EOF_7F3A'
+          plugins {
+              id("com.android.application") version "8.6.1" apply false
+              id("org.jetbrains.kotlin.android") version "2.0.20" apply false
+              id("org.jetbrains.kotlin.plugin.compose") version "2.0.20" apply false
+          }
+          SOFT_EOF_7F3A
+          cat > "gradle.properties" <<'SOFT_EOF_7F3A'
+          org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          android.nonTransitiveRClass=true
+          kotlin.code.style=official
+          SOFT_EOF_7F3A
+          cat > "settings.gradle.kts" <<'SOFT_EOF_7F3A'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "SoftEditor"
+          include(":app")
+          SOFT_EOF_7F3A
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.10.2
+
+      - name: Prepare Android SDK
+        shell: bash
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;34.0.0" > /dev/null || true
+
+      - name: Build debug APK
+        shell: bash
+        run: |
+          set -o pipefail
+          gradle :app:assembleDebug --stacktrace --no-daemon 2>&1 | tee build.log
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Soft-editor-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+
+      - name: Upload build log (if build failed)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+
+      - name: Commit project files to the repo
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git reset -q build.log || true
+          if git diff --cached --quiet; then
+            echo "Nothing to commit."
+          else
+            git commit -m "Soft editor: redesign v2 (glass, rulers, settings, new icon)"
+            git push
+          fi
